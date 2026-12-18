@@ -163,13 +163,18 @@ test('Meetup startup mirror resolves existing Calendar references once per event
     const fetched = [];
     const mirrored = [];
     store.readLinks = () => ({
-        'meetup-a': { eventId: 'event-1', calendarId: 'calendar-1' },
-        'meetup-b': { eventId: 'event-1', calendarId: 'calendar-1' },
+        'meetup-a': { eventId: 'event-1', calendarId: 'calendar-1', guildId: 'guild-one' },
+        'meetup-b': { eventId: 'event-1', calendarId: 'calendar-1', guildId: 'guild-one' },
         'meetup-c': { eventId: 'event-2' }
     });
-    googleCalendar.getEvent = async (eventId, calendarId) => {
-        fetched.push([eventId, calendarId]);
-        return { id: eventId, extendedProperties: { private: { discordMeetup: 'true' } } };
+    googleCalendar.getEvent = async (eventId, calendarId, guildId) => {
+        fetched.push([eventId, calendarId, guildId]);
+        return {
+            id: eventId,
+            extendedProperties: {
+                private: { discordMeetup: 'true', discordGuildId: guildId }
+            }
+        };
     };
     store.mirrorCalendarState = async (event, calendarId) => {
         mirrored.push([event.id, calendarId]);
@@ -181,7 +186,7 @@ test('Meetup startup mirror resolves existing Calendar references once per event
         googleCalendar.getEvent = originalGetEvent;
     }
 
-    assert.deepEqual(fetched, [['event-1', 'calendar-1']]);
+    assert.deepEqual(fetched, [['event-1', 'calendar-1', 'guild-one']]);
     assert.deepEqual(mirrored, [['event-1', 'calendar-1']]);
 });
 

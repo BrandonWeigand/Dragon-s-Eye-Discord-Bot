@@ -129,11 +129,15 @@ RSVP metadata. Transient caches are excluded.
 
 ## Environment and onboarding
 
-The project uses application-level local Google OAuth files, not service-account
-secrets or Cloudflare bindings:
+Local development may use application-level Google OAuth files. Hosted servers
+can connect a separate Google account for each Discord guild through the
+Discord UI:
 
-1. Put desktop OAuth client credentials in root `credentials.json`.
-2. Run `npm run setup:google` to authorize and create `.google-token.json`.
+1. For local development, put desktop OAuth client credentials in root
+   `credentials.json` and run `npm run setup:google`.
+2. For hosted use, set the OAuth Web client ID, secret, and callback URL in
+   the host dashboard, then have the server owner run
+   `/admin google-auth action:connect` and authorize in their browser.
 3. Optionally configure `GOOGLE_CALENDAR_ID`, `GOOGLE_CALENDAR_NAME`, and
    `BOOTSTRAP_ADMIN_IDS` in the application environment.
 4. Ensure the authorized Google account can edit source event calendars.
@@ -141,7 +145,7 @@ secrets or Cloudflare bindings:
    the authorized account.
 6. Run `/meetup admin setup` as server owner/bootstrap/admin, then grant
    organizers through `/meetup access add`.
-6. Publish a Calendar event with a date/time and location; run
+7. Publish a Calendar event with a date/time and location; run
    `/meetup post event_url` to create the RSVP card.
 
 No weather API key or Cloudflare Worker bindings are required. Google Sheets

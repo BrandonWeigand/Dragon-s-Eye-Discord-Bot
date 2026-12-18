@@ -11,6 +11,7 @@ const test = require('node:test');
 const adminCommand = require('./admin.discord-command');
 const adminServiceModule = require('./services/AdminService');
 const sheetsStateMirror = require('../../utils/google/sheets');
+const googleOAuth = require('../../utils/google/oauth');
 
 const existingCommandFiles = [
     './ping.discord-command',
@@ -84,6 +85,7 @@ test('existing commands are preserved and admin command definitions register', (
         'announcement',
         'access',
         'setup',
+        'google-auth',
         'data-sync',
         'sync'
     ]);
@@ -92,9 +94,52 @@ test('existing commands are preserved and admin command definitions register', (
     assert.ok(definitions.options[2].options.some(option => option.name === 'list'));
     assert.ok(definitions.options[3].options.some(option => option.name === 'google_sheet_url'));
     assert.deepEqual(
-        definitions.options[4].options[0].choices.map(choice => choice.value),
+        definitions.options[5].options[0].choices.map(choice => choice.value),
         ['pull', 'push']
     );
+    assert.deepEqual(
+        definitions.options[4].options[0].choices.map(choice => choice.value),
+        ['connect', 'status', 'disconnect']
+    );
+});
+
+test('/admin google-auth is limited to the server owner and returns a private consent link', async () => {
+    const originalCreateAuthorizationUrl = googleOAuth.createAuthorizationUrl;
+    const createdFor = [];
+    googleOAuth.createAuthorizationUrl = (guildId, userId) => {
+        createdFor.push({ guildId, userId });
+        return 'https://accounts.google.com/authorize?state=private';
+    };
+    const createInteraction = userId => ({
+        guildId: '123',
+        guild: { ownerId: 'owner' },
+        user: { id: userId },
+        options: {
+            getSubcommandGroup: () => null,
+            getSubcommand: () => 'google-auth',
+            getString: () => 'connect'
+        },
+        inGuild: () => true,
+        replies: [],
+        async reply(payload) {
+            this.replies.push(payload);
+        }
+    });
+
+    try {
+        const ownerInteraction = createInteraction('owner');
+        await adminCommand.execute(ownerInteraction);
+        assert.deepEqual(createdFor, [{ guildId: '123', userId: 'owner' }]);
+        assert.match(ownerInteraction.replies[0].content, /https:\/\/accounts\.google\.com\/authorize/);
+        assert.ok(ownerInteraction.replies[0].flags);
+
+        const nonOwnerInteraction = createInteraction('other-user');
+        await adminCommand.execute(nonOwnerInteraction);
+        assert.equal(createdFor.length, 1);
+        assert.match(nonOwnerInteraction.replies[0].content, /Only this server’s owner/);
+    } finally {
+        googleOAuth.createAuthorizationUrl = originalCreateAuthorizationUrl;
+    }
 });
 
 test('guild owners, bootstrap admins, and configured moderators receive the expected access', async () => {
@@ -333,6 +378,7 @@ test('/admin setup validates and saves the Google Sheet link for only the curren
     const originalService = adminCommand.service;
     const originalSheets = adminCommand.sheetsStateMirror;
     const replies = [];
+    const setupSteps = [];
     let selectedGuildSpreadsheet;
     adminCommand.service = service;
     adminCommand.sheetsStateMirror = {
@@ -350,10 +396,19 @@ test('/admin setup validates and saves the Google Sheet link for only the curren
  */
         async setGuildSpreadsheetId(guildId, spreadsheetId) {
             selectedGuildSpreadsheet = { guildId, spreadsheetId };
+            setupSteps.push('set');
             return {
                 spreadsheetId,
                 mergedTabs: [{ tableName: 'admin_config', backupTitle: 'admin_config_backup' }]
             };
+        },
+        async hasGuildData() {
+            setupSteps.push('check-data');
+            return true;
+        },
+        async pullGuildState(guildId) {
+            assert.equal(guildId, '123');
+            setupSteps.push('pull');
         },
 /**
  * Executes mirrorGuildState.
@@ -361,6 +416,7 @@ test('/admin setup validates and saves the Google Sheet link for only the curren
  */
         async mirrorGuildState(guildId) {
             assert.equal(guildId, '123');
+            setupSteps.push('mirror');
         }
     };
     const interaction = {
@@ -410,9 +466,11 @@ test('/admin setup validates and saves the Google Sheet link for only the curren
         assert.deepEqual(selectedGuildSpreadsheet, { guildId: '123', spreadsheetId: 'sheet-id-123' });
         assert.equal(service.getState('123').config.googleSheetId, 'sheet-id-123');
         assert.equal(service.getState('456').config.googleSheetId, null);
+        assert.deepEqual(setupSteps, ['set', 'check-data', 'pull', 'mirror']);
         assert.ok(replies[0].flags);
         assert.match(replies[1].content, /Google Sheets: \[connected\]/);
         assert.match(replies[1].content, /Merged backup tab.*admin_config_backup/);
+        assert.match(replies[1].content, /Restored this server’s existing Google Sheets state/);
     } finally {
         adminCommand.service = originalService;
         adminCommand.sheetsStateMirror = originalSheets;

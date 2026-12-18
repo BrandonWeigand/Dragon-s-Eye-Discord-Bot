@@ -107,7 +107,7 @@ class GoogleSheetsStateMirror {
             if (!envMappings || typeof envMappings !== 'object' || Array.isArray(envMappings)) {
                 throw new Error('GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON must be a guild-ID-to-spreadsheet-ID object.');
             }
-            config = { ...config, ...envMappings };
+            config = { ...envMappings, ...config };
         }
 
         for (const [guildId, spreadsheetId] of Object.entries(config)) {
@@ -159,8 +159,8 @@ class GoogleSheetsStateMirror {
         );
     }
 
-    async request(apiPath, options = {}) {
-        const accessToken = await this.authProvider.getAccessToken();
+    async request(apiPath, options = {}, guildId = null) {
+        const accessToken = await this.authProvider.getAccessToken(guildId);
         try {
             return await this.apiClient.request(`${sheetsApiUrl}${apiPath}`, {
                 ...options,
@@ -176,8 +176,8 @@ class GoogleSheetsStateMirror {
             const providerMessage = error.providerMessage || error.message;
             const scopeDenied = /insufficient authentication scopes|insufficient.*scope/i.test(providerMessage);
             const guidance = scopeDenied
-                ? 'The OAuth token may be missing the Google Sheets scope. Reauthorize OAuth locally with Sheets access and replace the saved token; do not run setup commands on Render. Service-account and OIDC credentials already request the Sheets scope.'
-                : 'Share this exact spreadsheet with the deployment identity as Editor. For key-based service-account auth, use the client_email in GOOGLE_SERVICE_ACCOUNT_JSON; for Render OIDC, use GCP_SERVICE_ACCOUNT_EMAIL. Calendar Writer access is separate. Verify the configured spreadsheet ID.';
+                ? 'The connected Google account may be missing the Sheets scope. A server owner can reconnect it with /admin google-auth action:connect.'
+                : 'Share this exact spreadsheet with the Google account connected for this Discord server as Editor. Calendar Writer access is separate. Verify the configured spreadsheet ID.';
             const denied = new Error(
                 `Google Sheets access was denied (403): ${providerMessage}. ${guidance} ` +
                 'Also verify that the Google Sheets API is enabled. Render deployments do not require command-line setup.'
@@ -215,11 +215,11 @@ class GoogleSheetsStateMirror {
  * Executes ensureDatabaseTabs.
  * @returns {*|Promise<*>} Operation result.
  */
-    async ensureDatabaseTabs(targetSpreadsheetId = null) {
+    async ensureDatabaseTabs(targetSpreadsheetId = null, guildId = null) {
         if (!targetSpreadsheetId && !this.isConfigured()) return false;
-        const readyKey = targetSpreadsheetId || 'default';
+        const readyKey = `${guildId || 'shared'}:${targetSpreadsheetId || 'default'}`;
         if (!this.sheetReadyPromises.has(readyKey)) {
-            const ready = this.initializeDatabaseTabs(targetSpreadsheetId).catch(error => {
+            const ready = this.initializeDatabaseTabs(targetSpreadsheetId, guildId).catch(error => {
                 this.sheetReadyPromises.delete(readyKey);
                 throw error;
             });
@@ -232,7 +232,7 @@ class GoogleSheetsStateMirror {
  * Executes ensureSpreadsheet.
  * @returns {*|Promise<*>} Operation result.
  */
-    async ensureSpreadsheet(targetSpreadsheetId = null) {
+    async ensureSpreadsheet(targetSpreadsheetId = null, guildId = null) {
         if (targetSpreadsheetId) return targetSpreadsheetId;
         if (this.spreadsheetId) return this.spreadsheetId;
         if (!this.spreadsheetName) {
@@ -246,7 +246,7 @@ class GoogleSheetsStateMirror {
                 properties: { title: this.spreadsheetName },
                 sheets: sheetsSchema.tableNames.map(title => ({ properties: { title } }))
             })
-        });
+        }, guildId);
         if (!created || typeof created.spreadsheetId !== 'string' || !created.spreadsheetId) {
             throw new Error('Google Sheets did not return an ID for the new spreadsheet.');
         }
@@ -321,7 +321,7 @@ class GoogleSheetsStateMirror {
 
         let setupResult;
         try {
-            setupResult = await this.ensureDatabaseTabs(normalizedSpreadsheetId);
+            setupResult = await this.ensureDatabaseTabs(normalizedSpreadsheetId, normalizedGuildId);
         } catch (error) {
             if (previousId) mappings[normalizedGuildId] = previousId;
             else delete mappings[normalizedGuildId];
@@ -360,11 +360,13 @@ class GoogleSheetsStateMirror {
  * Executes initializeDatabaseTabs.
  * @returns {*|Promise<*>} Operation result.
  */
-    async initializeDatabaseTabs(targetSpreadsheetId = null) {
-        const rawSpreadsheetId = await this.ensureSpreadsheet(targetSpreadsheetId);
+    async initializeDatabaseTabs(targetSpreadsheetId = null, guildId = null) {
+        const rawSpreadsheetId = await this.ensureSpreadsheet(targetSpreadsheetId, guildId);
         const spreadsheetId = encodeURIComponent(rawSpreadsheetId);
         const spreadsheet = await this.request(
-            `/spreadsheets/${spreadsheetId}?fields=sheets(properties(sheetId,title))`
+            `/spreadsheets/${spreadsheetId}?fields=sheets(properties(sheetId,title))`,
+            {},
+            guildId
         );
         const existingTabs = new Map((spreadsheet.sheets || [])
             .filter(sheet => sheet.properties?.title)
@@ -377,14 +379,15 @@ class GoogleSheetsStateMirror {
                 body: JSON.stringify({
                     requests: missingTabs.map(title => ({ addSheet: { properties: { title } } }))
                 })
-            });
+            }, guildId);
             for (const title of missingTabs) existingTabs.set(title, {});
         }
 
         const headers = await this.readTableValues(
             rawSpreadsheetId,
             sheetsSchema.tableNames,
-            'A1'
+            'A1',
+            guildId
         );
         const headerUpdates = [];
         const incompatibleTabs = [];
@@ -451,16 +454,16 @@ class GoogleSheetsStateMirror {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ requests: archiveRequests })
-            });
+            }, guildId);
         }
         if (headerUpdates.length) {
             await this.request(`/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ valueInputOption: 'RAW', data: headerUpdates })
-            });
+            }, guildId);
         }
-        const mergedTabs = await this.mergeDuplicateTabs(rawSpreadsheetId, existingTabs);
+        const mergedTabs = await this.mergeDuplicateTabs(rawSpreadsheetId, existingTabs, guildId);
         return { archivedTabs, mergedTabs };
     }
 
@@ -468,7 +471,7 @@ class GoogleSheetsStateMirror {
  * Executes mergeDuplicateTabs.
  * @returns {*|Promise<*>} Operation result.
  */
-    async mergeDuplicateTabs(spreadsheetId, existingTabs) {
+    async mergeDuplicateTabs(spreadsheetId, existingTabs, guildId = null) {
         const mergedTabs = [];
         for (const tableName of sheetsSchema.tableNames) {
             const prefix = `${tableName}_backup`;
@@ -478,7 +481,7 @@ class GoogleSheetsStateMirror {
             if (!backupTitles.length) continue;
 
             const titles = [tableName, ...backupTitles];
-            const tableValues = await this.readTableValues(spreadsheetId, titles, 'A:Z');
+            const tableValues = await this.readTableValues(spreadsheetId, titles, 'A:Z', guildId);
             const expectedHeader = sheetsSchema.getHeaders(tableName);
             const keyFields = sheetsSchema.tableSchemas[tableName].keyFields;
             const mergedRows = new Map();
@@ -592,7 +595,7 @@ class GoogleSheetsStateMirror {
                         values
                     }]
                 })
-            });
+            }, guildId);
             await this.request(`/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -601,7 +604,7 @@ class GoogleSheetsStateMirror {
                         deleteSheet: { sheetId: existingTabs.get(title).sheetId }
                     }))
                 })
-            });
+            }, guildId);
             for (const backupTitle of backupTitles) {
                 existingTabs.delete(backupTitle);
                 mergedTabs.push({ tableName, backupTitle });
@@ -736,13 +739,15 @@ class GoogleSheetsStateMirror {
  * Executes readTableValues.
  * @returns {*|Promise<*>} Operation result.
  */
-    async readTableValues(spreadsheetId, tableNames, range) {
+    async readTableValues(spreadsheetId, tableNames, range, guildId = null) {
         const query = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
         for (const tableName of tableNames) {
             query.append('ranges', this.getTableRange(tableName, range));
         }
         const response = await this.request(
-            `/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${query.toString()}`
+            `/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${query.toString()}`,
+            {},
+            guildId
         );
         return new Map(tableNames.map((tableName, index) => [
             tableName,
@@ -754,8 +759,8 @@ class GoogleSheetsStateMirror {
  * Executes readTableRows.
  * @returns {*|Promise<*>} Operation result.
  */
-    async readTableRows(spreadsheetId, tableNames) {
-        const values = await this.readTableValues(spreadsheetId, tableNames, 'A:Z');
+    async readTableRows(spreadsheetId, tableNames, guildId = null) {
+        const values = await this.readTableValues(spreadsheetId, tableNames, 'A:Z', guildId);
         return new Map(tableNames.map(tableName => {
             const rows = values.get(tableName);
             const expectedHeader = sheetsSchema.getHeaders(tableName);
@@ -768,8 +773,8 @@ class GoogleSheetsStateMirror {
     }
 
     async writeDatabaseTables(spreadsheetId, tables, { upsert = false, guildId } = {}) {
-        await this.ensureDatabaseTabs(spreadsheetId);
-        const existingRowsByTable = await this.readTableRows(spreadsheetId, [...tables.keys()]);
+        await this.ensureDatabaseTabs(spreadsheetId, guildId);
+        const existingRowsByTable = await this.readTableRows(spreadsheetId, [...tables.keys()], guildId);
         const data = await Promise.all([...tables].map(async ([tableName, records]) => {
             const headers = sheetsSchema.getHeaders(tableName);
             const existingRows = existingRowsByTable.get(tableName);
@@ -797,7 +802,7 @@ class GoogleSheetsStateMirror {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ valueInputOption: 'RAW', data })
-        });
+        }, guildId);
     }
 
 /**
@@ -902,9 +907,26 @@ class GoogleSheetsStateMirror {
         if (!spreadsheetId) {
             throw new Error(`No Google spreadsheet is configured for guild ${normalizedGuildId}.`);
         }
-        await this.ensureDatabaseTabs(spreadsheetId);
-        const tableRows = await this.readTableRows(spreadsheetId, sheetsSchema.tableNames);
+        await this.ensureDatabaseTabs(spreadsheetId, normalizedGuildId);
+        const tableRows = await this.readTableRows(spreadsheetId, sheetsSchema.tableNames, normalizedGuildId);
         return sheetsSchema.restoreGuildSnapshots(normalizedGuildId, tableRows);
+    }
+
+    async hasGuildData(guildId) {
+        const normalizedGuildId = String(guildId);
+        const spreadsheetId = this.getGuildSpreadsheetId(normalizedGuildId);
+        if (!spreadsheetId) {
+            throw new Error(`No Google spreadsheet is configured for guild ${normalizedGuildId}.`);
+        }
+        await this.ensureDatabaseTabs(spreadsheetId, normalizedGuildId);
+        const tableRows = await this.readTableRows(
+            spreadsheetId,
+            sheetsSchema.tableNames,
+            normalizedGuildId
+        );
+        return [...tableRows.values()].some(rows =>
+            rows.some(row => String(row?.[0] ?? '') === normalizedGuildId)
+        );
     }
 
 /**

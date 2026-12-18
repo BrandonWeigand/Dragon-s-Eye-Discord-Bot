@@ -16,6 +16,7 @@ const {
 } = require('discord.js');
 const adminService = require('./services/AdminService');
 const sheetsStateMirror = require('../../utils/google/sheets');
+const googleOAuth = require('../../utils/google/oauth');
 
 const data = new SlashCommandBuilder()
     .setName('admin')
@@ -76,6 +77,18 @@ const data = new SlashCommandBuilder()
             .setDescription('Google Sheets share link for this server’s persistent state.')
             .setMaxLength(2000)
             .setRequired(false)))
+    .addSubcommand(subcommand => subcommand
+        .setName('google-auth')
+        .setDescription('Manage this server’s Google connection.')
+        .addStringOption(option => option
+            .setName('action')
+            .setDescription('Connect, check status, or forget the saved connection.')
+            .addChoices(
+                { name: 'Connect Google', value: 'connect' },
+                { name: 'Check status', value: 'status' },
+                { name: 'Forget saved connection', value: 'disconnect' }
+            )
+            .setRequired(true)))
     .addSubcommand(subcommand => subcommand
         .setName('data-sync')
         .setDescription('Push or pull this server’s state to or from its Google Sheet.')
@@ -167,6 +180,58 @@ module.exports = {
 
         const group = interaction.options.getSubcommandGroup(false);
         const subcommand = interaction.options.getSubcommand();
+        if (subcommand === 'google-auth') {
+            if (interaction.user.id !== interaction.guild.ownerId) {
+                await interaction.reply({
+                    content: 'Only this server’s owner can connect its Google account.',
+                    flags: MessageFlags.Ephemeral
+                });
+                return;
+            }
+            const action = interaction.options.getString('action', true);
+            if (action === 'status') {
+                const status = googleOAuth.getStatus(interaction.guildId);
+                const statusText = {
+                    connected: 'This server has a saved Google OAuth connection.',
+                    reconnect_required: 'The saved Google token is unreadable or incomplete. Choose **Connect Google** to reconnect.',
+                    host_managed: 'A host-managed Google identity is configured. This is shared across servers, not a per-server Google account.',
+                    not_connected: 'This server has no saved Google connection. Choose **Connect Google** to authorize it.'
+                }[status];
+                await interaction.reply({ content: statusText, flags: MessageFlags.Ephemeral });
+                return;
+            }
+            if (action === 'disconnect') {
+                try {
+                    googleOAuth.forgetGuildAuthorization(interaction.guildId);
+                    await interaction.reply({
+                        content: 'Removed this server’s saved Google token. This does not revoke the app’s permission in Google; revoke it from your Google Account if you also want to withdraw that grant.',
+                        flags: MessageFlags.Ephemeral
+                    });
+                } catch (error) {
+                    await interaction.reply({
+                        content: `Could not remove this server’s saved Google connection: ${error.message}`,
+                        flags: MessageFlags.Ephemeral
+                    });
+                }
+                return;
+            }
+            try {
+                const authorizationUrl = googleOAuth.createAuthorizationUrl(
+                    interaction.guildId,
+                    interaction.user.id
+                );
+                await interaction.reply({
+                    content: `Open this private Google sign-in link in your browser to connect Google for this server. It expires in 10 minutes:\n${authorizationUrl}`,
+                    flags: MessageFlags.Ephemeral
+                });
+            } catch (error) {
+                await interaction.reply({
+                    content: `Google authorization could not be started: ${error.message}`,
+                    flags: MessageFlags.Ephemeral
+                });
+            }
+            return;
+        }
         const requiredLevel = subcommand === 'ping' || subcommand === 'announcement' ? 'moderator' : 'admin';
         if (!isAuthorized(interaction, requiredLevel, service)) {
             await deny(interaction);
@@ -228,7 +293,7 @@ module.exports = {
             const defaultChannel = interaction.options.getChannel('default_channel');
             const requestedColor = interaction.options.getString('embed_color');
             const sheetUrl = interaction.options.getString('google_sheet_url');
-            const existing = service.getState(interaction.guildId).config;
+            let existing = service.getState(interaction.guildId).config;
             let googleSheetId = existing.googleSheetId || null;
             if (requestedColor && !/^#?[0-9a-f]{6}$/i.test(requestedColor)) {
                 await interaction.reply({
@@ -239,6 +304,7 @@ module.exports = {
             }
             const sheets = module.exports.sheetsStateMirror || sheetsStateMirror;
             let mergedTabs = [];
+            let restoredExistingSheet = false;
             if (sheetUrl) {
                 try {
                     googleSheetId = sheets.parseSpreadsheetUrl(sheetUrl);
@@ -253,6 +319,11 @@ module.exports = {
                 try {
                     const setupResult = await sheets.setGuildSpreadsheetId(interaction.guildId, googleSheetId);
                     mergedTabs = setupResult?.mergedTabs || [];
+                    if (await sheets.hasGuildData(interaction.guildId)) {
+                        await sheets.pullGuildState(interaction.guildId);
+                        restoredExistingSheet = true;
+                        existing = service.getState(interaction.guildId).config;
+                    }
                 } catch (error) {
                     await interaction.editReply(`Google Sheets setup failed: ${error.message}`);
                     return;
@@ -271,6 +342,9 @@ module.exports = {
                     `Google Sheets: ${config.googleSheetId ? `[connected](https://docs.google.com/spreadsheets/d/${config.googleSheetId}/edit)` : 'not configured for this server'}.` +
                     (mergedTabs.length
                         ? ` Merged backup tab(s) into the current tables: ${mergedTabs.map(tab => `\`${tab.backupTitle}\``).join(', ')}.`
+                        : '') +
+                    (restoredExistingSheet
+                        ? ' Restored this server’s existing Google Sheets state before syncing.'
                         : ''),
                 flags: MessageFlags.Ephemeral
             };

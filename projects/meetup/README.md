@@ -64,23 +64,20 @@ Local development can use `credentials.json` and
 
 ## Hosted setup
 
-Do not deploy local OAuth token files to Render. Configure one host identity in
-the Render service's Environment settings:
+For browser-based per-server authorization, configure the OAuth Web client ID,
+secret, and public callback URL in the host dashboard once. A Discord server
+owner then runs `/admin google-auth action:connect` and completes Google
+consent in their browser. Run `/admin setup google_sheet_url:<share link>` to
+connect the server's spreadsheet. Share that sheet with the authorized account
+as **Editor**, and each event's source Calendar with it as **Writer** so the bot
+can read event details and update RSVP metadata.
 
-- Render OIDC: set `GCP_WORKLOAD_IDENTITY_PROVIDER` and
-  `GCP_SERVICE_ACCOUNT_EMAIL`; Render supplies
-  `GOOGLE_APPLICATION_CREDENTIALS`.
-- Service-account key: set `GOOGLE_SERVICE_ACCOUNT_JSON` to the full JSON as a
-  secret environment variable.
-
-Share each source Calendar used in `/meetup` event links with that identity as
-**Writer**. The bot reads event details and writes RSVP metadata to those
-events. Share the server's Google Sheet with the same identity as **Editor**,
-and configure the host's `GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON` mapping. A
-local `.google-token.json` refresh token can be revoked or tied to a different
-OAuth client; `invalid_grant` requires replacing the hosted auth configuration,
-not retrying that token. Restart/redeploy after changing Render environment
-variables.
+On ephemeral hosts such as Render's free tier, the local token and spreadsheet
+mapping files may be wiped on redeploy. After a wipe, reconnect with
+`/admin google-auth action:connect` and rerun `/admin setup` in Discord; the
+existing sheet data is restored before local state is mirrored. No CLI is
+needed after deployment. Host-managed service-account/OIDC auth remains
+available as an alternative shared identity.
 
 Event URLs normally identify their own Calendar. The configured default
 Calendar ID is an optional fallback for supported event URLs that omit their
@@ -97,10 +94,10 @@ stores per-post Discord references and compact RSVP maps capped at 25 attendees
 per post to stay within Calendar metadata limits; ETag conflicts are re-read
 and retried.
 
-Configured guild state is written to Google Sheets before updating local cache
-files; startup and interactions hydrate the cache from those tables. If Sheets
-is unavailable, state-changing operations are blocked and the error is
-reported. Google Calendar remains canonical for event content and RSVP
+On hosts with durable local storage, configured guild state is written to
+Google Sheets before updating local cache files; startup and interactions
+hydrate the cache from those tables. If Sheets is unavailable, state-changing
+operations are blocked and the error is reported. Google Calendar remains canonical for event content and RSVP
 metadata; the Sheets tables store its bot-managed `discord*` metadata, including
 meetup links and RSVP maps.
 

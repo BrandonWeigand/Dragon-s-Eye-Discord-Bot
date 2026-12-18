@@ -203,12 +203,12 @@ class MeetupStore {
         const references = new Map();
         for (const reference of Object.values(this.readLinks())) {
             if (!reference?.eventId || !reference.calendarId) continue;
-            references.set(`${reference.calendarId}:${reference.eventId}`, reference);
+            references.set(`${reference.guildId}:${reference.calendarId}:${reference.eventId}`, reference);
         }
 
         for (const reference of references.values()) {
             try {
-                const event = await googleCalendar.getEvent(reference.eventId, reference.calendarId);
+                const event = await googleCalendar.getEvent(reference.eventId, reference.calendarId, reference.guildId);
                 if (event) {
                     await this.cacheEventLinks(event, reference.calendarId);
                     await this.mirrorCalendarState(event, reference.calendarId);
@@ -227,8 +227,10 @@ class MeetupStore {
  * Executes isConfigured.
  * @returns {*|Promise<*>} Operation result.
  */
-    isConfigured() {
-        return googleCalendar.isConfigured();
+    isConfigured(guildId = null) {
+        return guildId === null
+            ? googleCalendar.isConfigured()
+            : googleCalendar.isConfiguredForGuild(guildId);
     }
 
 /**
@@ -345,7 +347,8 @@ class MeetupStore {
 
         const sourceEvent = await googleCalendar.getEvent(
             properties.discordSourceEventId,
-            properties.discordSourceCalendarId
+            properties.discordSourceCalendarId,
+            properties.discordGuildId
         );
         if (!sourceEvent) return this.toMeetup(event);
 
@@ -453,7 +456,7 @@ class MeetupStore {
                     ...(sourceEvent.extendedProperties || {}),
                     private: privateProperties
                 }
-            }, sourceEvent.etag, meetup.sourceCalendarId);
+            }, sourceEvent.etag, meetup.sourceCalendarId, meetup.guildId);
         } catch (error) {
             delete links[meetupId];
             await this.writeLinks(links);
@@ -498,9 +501,10 @@ class MeetupStore {
  * Executes listMeetups.
  * @returns {*|Promise<*>} Operation result.
  */
-    async listMeetups() {
+    async listMeetups(guildId = null) {
         const events = await googleCalendar.listEvents({
-            privateExtendedProperty: 'discordMeetup=true'
+            privateExtendedProperty: 'discordMeetup=true',
+            guildId
         });
         return (await Promise.all(events.map(event => this.toLinkedMeetup(event)))).filter(Boolean);
     }
@@ -509,8 +513,8 @@ class MeetupStore {
  * Executes findMeetupEvent.
  * @returns {*|Promise<*>} Operation result.
  */
-    async findMeetupEvent(meetupId) {
-        const calendars = await googleCalendar.listCalendars();
+    async findMeetupEvent(meetupId, guildId = null) {
+        const calendars = await googleCalendar.listCalendars(guildId);
         logger.info('Searching Calendar metadata for meetup recovery', {
             meetupId,
             calendarCount: calendars.length
@@ -519,7 +523,8 @@ class MeetupStore {
         for (const calendar of calendars) {
             const events = await googleCalendar.listEvents({
                 calendarId: calendar.id,
-                privateExtendedProperty: 'discordMeetup=true'
+                privateExtendedProperty: 'discordMeetup=true',
+                guildId
             });
             for (const event of events) {
                 const properties = event.extendedProperties?.private || {};
@@ -560,8 +565,8 @@ class MeetupStore {
  * Executes get.
  * @returns {*|Promise<*>} Operation result.
  */
-    async get(meetupId, fallbackLink) {
-        const reference = await this.resolveMeetupReference(meetupId, fallbackLink);
+    async get(meetupId, fallbackLink, guildId = null) {
+        const reference = await this.resolveMeetupReference(meetupId, fallbackLink, guildId);
         return reference ? this.toMeetup(reference.event, meetupId, fallbackLink) : undefined;
     }
 
@@ -569,16 +574,17 @@ class MeetupStore {
  * Executes resolveMeetupReference.
  * @returns {*|Promise<*>} Operation result.
  */
-    async resolveMeetupReference(meetupId, fallbackLink) {
+    async resolveMeetupReference(meetupId, fallbackLink, guildId = null) {
         const reference = this.readLinks()[meetupId];
+        const resolvedGuildId = reference?.guildId || fallbackLink?.guildId || guildId;
         if (reference) {
             logger.debug('Resolving meetup using temporary reference', { meetupId, eventId: reference.eventId, calendarId: reference.calendarId });
-            const event = await googleCalendar.getEvent(reference.eventId, reference.calendarId);
+            const event = await googleCalendar.getEvent(reference.eventId, reference.calendarId, resolvedGuildId);
             if (event) return { event, calendarId: reference.calendarId };
             logger.warn('Temporary meetup reference is stale; searching Calendar metadata', { meetupId, eventId: reference.eventId });
         }
 
-        const recovered = await this.findMeetupEvent(meetupId);
+        const recovered = await this.findMeetupEvent(meetupId, resolvedGuildId);
         if (!recovered) return undefined;
 
         const links = this.getEventLinks(recovered.event);
@@ -591,7 +597,7 @@ class MeetupStore {
             try {
                 recovered.event = await googleCalendar.patchEvent(recovered.event.id, {
                     extendedProperties: { ...(recovered.event.extendedProperties || {}), private: properties }
-                }, recovered.event.etag, recovered.calendarId);
+                }, recovered.event.etag, recovered.calendarId, resolvedGuildId);
                 await this.mirrorCalendarState(recovered.event, recovered.calendarId);
             } catch (error) {
                 logger.warn('Unable to restore legacy meetup message metadata', { meetupId, eventId: recovered.event.id, status: error.status, error: error.message });
@@ -611,18 +617,19 @@ class MeetupStore {
  * Executes updatePrivateProperties.
  * @returns {*|Promise<*>} Operation result.
  */
-    async updatePrivateProperties(meetupId, update) {
+    async updatePrivateProperties(meetupId, update, guildId = null) {
         let reference = this.readLinks()[meetupId];
+        const resolvedGuildId = reference?.guildId || guildId;
         if (!reference) {
-            const recovered = await this.resolveMeetupReference(meetupId);
+            const recovered = await this.resolveMeetupReference(meetupId, null, resolvedGuildId);
             if (!recovered) return undefined;
-            reference = { eventId: recovered.event.id, calendarId: recovered.calendarId };
+            reference = { eventId: recovered.event.id, calendarId: recovered.calendarId, guildId: resolvedGuildId };
         }
         for (let attempt = 0; attempt < 3; attempt++) {
             const eventId = reference?.eventId || meetupId;
             const calendarId = reference?.calendarId;
             logger.debug('Loading meetup event before metadata update', { meetupId, eventId, calendarId, attempt: attempt + 1 });
-            const event = await googleCalendar.getEvent(eventId, calendarId);
+            const event = await googleCalendar.getEvent(eventId, calendarId, reference.guildId || resolvedGuildId);
             if (!event || event.extendedProperties?.private?.discordMeetup !== 'true') {
                 logger.warn('Meetup event metadata could not be found', { meetupId, eventId, calendarId });
                 return undefined;
@@ -642,7 +649,7 @@ class MeetupStore {
                         ...(event.extendedProperties || {}),
                         private: privateProperties
                     }
-                }, event.etag, calendarId);
+                }, event.etag, calendarId, reference.guildId || resolvedGuildId);
                 await this.mirrorCalendarState(updatedEvent, calendarId);
                 logger.debug('Meetup event metadata updated', { meetupId, eventId, calendarId, attempt: attempt + 1 });
                 return this.toMeetup(updatedEvent, meetupId);
@@ -662,7 +669,7 @@ class MeetupStore {
  * Executes attachMessage.
  * @returns {*|Promise<*>} Operation result.
  */
-    async attachMessage(meetupId, messageId) {
+    async attachMessage(meetupId, messageId, guildId = null) {
         const meetup = await this.updatePrivateProperties(meetupId, properties => {
             const linkKey = `discordMeetupLink_${meetupId}`;
             let link = {};
@@ -675,7 +682,7 @@ class MeetupStore {
             link.messageId = messageId;
             properties[linkKey] = JSON.stringify(link);
             if (properties.discordMeetupKey === meetupId) properties.discordMessageId = messageId;
-        });
+        }, guildId);
         if (meetup) logger.debug('Discord message attached to Calendar meetup', { meetupId, messageId: meetup.messageId });
         return meetup;
     }
@@ -684,7 +691,7 @@ class MeetupStore {
  * Executes setRsvp.
  * @returns {*|Promise<*>} Operation result.
  */
-    async setRsvp(meetupId, userId, response) {
+    async setRsvp(meetupId, userId, response, guildId = null) {
         if (!['going', 'notGoing', 'maybe'].includes(response)) {
             throw new Error('Choose a valid meetup RSVP response.');
         }
@@ -736,7 +743,7 @@ class MeetupStore {
             if (Object.keys(votes).length) properties[key] = JSON.stringify(votes);
             else delete properties[key];
             properties.discordMeetupUpdatedAt = new Date().toISOString();
-        });
+        }, guildId);
         if (meetup) logger.info('Meetup RSVP updated on Google event', { meetupId, userId, response });
         return meetup;
     }

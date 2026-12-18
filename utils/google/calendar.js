@@ -9,7 +9,8 @@ const path = require('node:path');
 const { GoogleAuth, JWT, OAuth2Client } = require('google-auth-library');
 const RestClient = require('../restManager');
 const logger = require('../logger');
-const { getGoogleAuthPaths } = require('./authPaths');
+const { getGoogleAuthPaths, getGoogleGuildTokenPath } = require('./authPaths');
+const googleTokenStore = require('./tokenStore');
 
 const restClient = new RestClient();
 const calendarApiUrl = 'https://www.googleapis.com/calendar/v3';
@@ -21,7 +22,7 @@ const googleScopes = [
 
 /**
  * Provides authenticated access to Google Calendar and parses event URLs.
- * OAuth credentials are loaded from application-root desktop credentials.
+ * Local OAuth files, per-guild browser OAuth, and host-managed identities are supported.
  */
 class GoogleCalendar {
     /**
@@ -31,8 +32,11 @@ class GoogleCalendar {
     constructor(env = process.env) {
         this.env = env;
         this.authClient = null;
+        this.guildAuthClients = new Map();
         this._calendarId = null;
         this.calendarPromise = null;
+        this.guildCalendarIds = new Map();
+        this.guildCalendarPromises = new Map();
         const authPaths = getGoogleAuthPaths(env);
         this.credentialsPath = authPaths.credentialsPath;
         this.tokenPath = authPaths.tokenPath;
@@ -130,7 +134,9 @@ class GoogleCalendar {
      * @returns {boolean} True when a supported credential source is configured.
      */
     isConfigured() {
-        if (this.isRenderRuntime()) return this.hasHostedAuthConfiguration();
+        if (this.isRenderRuntime()) {
+            return this.hasHostedAuthConfiguration();
+        }
         return Boolean(
             this.hasHostedAuthConfiguration() ||
             (fs.existsSync(this.credentialsPath) && fs.existsSync(this.tokenPath))
@@ -138,11 +144,106 @@ class GoogleCalendar {
     }
 
     /**
+     * Checks whether a Discord server has an OAuth token or an existing shared auth source.
+     * @param {string} guildId - Discord server ID.
+     * @returns {boolean} True when this server can make Google API requests.
+     */
+    isConfiguredForGuild(guildId) {
+        let guildTokenIsUsable = false;
+        try {
+            const tokenPath = getGoogleGuildTokenPath(this.env, guildId);
+            if (fs.existsSync(tokenPath)) {
+                const tokens = googleTokenStore.readGuildTokens(this.env, guildId);
+                guildTokenIsUsable = Boolean(tokens.refresh_token);
+            }
+        } catch {
+            guildTokenIsUsable = false;
+        }
+        return guildTokenIsUsable || this.isConfigured();
+    }
+
+    /**
+     * Resolves OAuth client credentials for browser-authorized guild accounts.
+     * @returns {{clientId: string, clientSecret: string, redirectUri: string}} OAuth client configuration.
+     */
+    getWebOAuthConfiguration() {
+        const clientId = this.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+        const clientSecret = this.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
+        const redirectUri = this.env.GOOGLE_OAUTH_REDIRECT_URI?.trim();
+        if (!clientId || !clientSecret || !redirectUri) {
+            throw new Error(
+                'Set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and ' +
+                'GOOGLE_OAUTH_REDIRECT_URI in the host settings before connecting a server.'
+            );
+        }
+        return { clientId, clientSecret, redirectUri };
+    }
+
+    /**
+     * Loads a guild-specific OAuth client and persists rotated refresh tokens.
+     * @param {string} guildId - Discord server ID.
+     * @returns {OAuth2Client} Authenticated OAuth client.
+     */
+    loadGuildAuthClient(guildId) {
+        const normalizedGuildId = String(guildId);
+        if (this.guildAuthClients.has(normalizedGuildId)) {
+            return this.guildAuthClients.get(normalizedGuildId);
+        }
+        const tokenPath = getGoogleGuildTokenPath(this.env, normalizedGuildId);
+        let tokens;
+        try {
+            tokens = googleTokenStore.readGuildTokens(this.env, normalizedGuildId);
+        } catch (error) {
+            logger.error('Unable to read Google OAuth token for Discord server', {
+                guildId: normalizedGuildId,
+                error: error.message
+            });
+            throw error;
+        }
+        if (!tokens.refresh_token) {
+            throw new Error(`Google authorization for Discord server ${normalizedGuildId} has no refresh token. Run /admin google-auth to reconnect.`);
+        }
+        const { clientId, clientSecret, redirectUri } = this.getWebOAuthConfiguration();
+        const authClient = new OAuth2Client(clientId, clientSecret, redirectUri);
+        authClient.setCredentials(tokens);
+        authClient.on('tokens', refreshedTokens => {
+            try {
+                const currentTokens = googleTokenStore.readGuildTokens(this.env, normalizedGuildId);
+                googleTokenStore.writeGuildTokens(this.env, normalizedGuildId, { ...currentTokens, ...refreshedTokens });
+            } catch (error) {
+                logger.error('Unable to persist refreshed Google OAuth tokens', {
+                    guildId: normalizedGuildId,
+                    error: error.message
+                });
+                throw error;
+            }
+            logger.debug('Google OAuth access token refreshed', {
+                guildId: normalizedGuildId,
+                refreshTokenRotated: Boolean(refreshedTokens.refresh_token)
+            });
+        });
+        this.guildAuthClients.set(normalizedGuildId, authClient);
+        logger.debug('Google OAuth client initialized for Discord server', { guildId: normalizedGuildId });
+        return authClient;
+    }
+
+    clearGuildAuthClient(guildId) {
+        const normalizedGuildId = String(guildId);
+        this.guildAuthClients.delete(normalizedGuildId);
+        this.guildCalendarIds.delete(normalizedGuildId);
+        this.guildCalendarPromises.delete(normalizedGuildId);
+    }
+
+    /**
      * Loads and initializes the Google OAuth client.
      * @returns {GoogleAuth|JWT|OAuth2Client} Configured Google authentication client.
      * @throws {Error} If credentials or refresh tokens are missing or invalid.
      */
-    loadAuthClient() {
+    loadAuthClient(guildId = null) {
+        if (guildId !== null) {
+            const guildTokenPath = getGoogleGuildTokenPath(this.env, guildId);
+            if (fs.existsSync(guildTokenPath)) return this.loadGuildAuthClient(guildId);
+        }
         if (this.env.GCP_WORKLOAD_IDENTITY_PROVIDER?.trim() ||
             this.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) {
             if (!this.authClient) {
@@ -180,15 +281,24 @@ class GoogleCalendar {
 
         if (this.isRenderRuntime()) {
             const error = new Error(
-                'Google authentication on Render requires Render-managed workload identity ' +
-                '(GCP_WORKLOAD_IDENTITY_PROVIDER) or GOOGLE_SERVICE_ACCOUNT_JSON. Local ' +
-                'credentials.json and .google-token.json files are not used on Render.'
+                guildId
+                    ? `Google authentication is not configured for Discord server ${guildId}. Run /admin google-auth to connect its Google account.`
+                    : 'Google authentication on Render requires a server OAuth token, Render-managed workload identity ' +
+                      '(GCP_WORKLOAD_IDENTITY_PROVIDER), or GOOGLE_SERVICE_ACCOUNT_JSON.'
             );
-            error.code = 'GOOGLE_HOSTED_AUTH_NOT_CONFIGURED';
+            error.code = guildId ? 'GOOGLE_GUILD_AUTH_NOT_CONFIGURED' : 'GOOGLE_HOSTED_AUTH_NOT_CONFIGURED';
             throw error;
         }
 
         if (!this.isConfigured()) {
+            if (guildId !== null) {
+                const error = new Error(
+                    `Google authentication is not configured for Discord server ${guildId}. ` +
+                    'Run /admin google-auth action:connect to authorize it in a browser.'
+                );
+                error.code = 'GOOGLE_GUILD_AUTH_NOT_CONFIGURED';
+                throw error;
+            }
             logger.warn('Google Calendar OAuth files are not configured');
             throw new Error('Run `npm run setup:google` and set GOOGLE_CALENDAR_ID in .env before using meetups.');
         }
@@ -251,9 +361,9 @@ class GoogleCalendar {
      * @returns {Promise<string>} Google OAuth access token.
      * @throws {Error} If authorization or token retrieval fails.
      */
-    async getAccessToken() {
+    async getAccessToken(guildId = null) {
         try {
-            const tokenResponse = await this.loadAuthClient().getAccessToken();
+            const tokenResponse = await this.loadAuthClient(guildId).getAccessToken();
             const accessToken = typeof tokenResponse === 'string'
                 ? tokenResponse
                 : tokenResponse?.token;
@@ -269,9 +379,8 @@ class GoogleCalendar {
             )) {
                 const actionableError = new Error(
                     'Google rejected the saved OAuth refresh token (invalid_grant). It may be revoked, expired, ' +
-                    'or issued for a different OAuth client. Re-authorize locally and replace the saved token; ' +
-                    'for Render, configure GCP_WORKLOAD_IDENTITY_PROVIDER for managed OIDC, or use ' +
-                    'GOOGLE_SERVICE_ACCOUNT_JSON as a key-based fallback.'
+                    'or issued for a different OAuth client. Reconnect Google with /admin google-auth action:connect; ' +
+                    'local OAuth files may also be regenerated with npm run setup:google.'
                 );
                 actionableError.code = 'GOOGLE_OAUTH_INVALID_GRANT';
                 actionableError.cause = error;
@@ -293,8 +402,8 @@ class GoogleCalendar {
      * @returns {Promise<any>} Parsed Google Calendar API response.
      * @throws {Error} If OAuth, transport, or API validation fails.
      */
-    async request(path, options = {}) {
-        const accessToken = await this.getAccessToken();
+    async request(path, options = {}, guildId = null) {
+        const accessToken = await this.getAccessToken(guildId);
         const method = (options.method || 'GET').toUpperCase();
         const safePath = path.split('?')[0];
         const startedAt = Date.now();
@@ -333,20 +442,35 @@ class GoogleCalendar {
      * @returns {Promise<string>} Google Calendar ID.
      * @throws {Error} If calendar discovery or creation fails.
      */
-    async ensureCalendar() {
+    async ensureCalendar(guildId = null) {
         if (this.calendarId) {
             logger.debug('Using configured Google Calendar', { calendarId: this.calendarId });
             return this.calendarId;
         }
-        if (!this.calendarPromise) {
+        const key = guildId === null ? 'shared' : String(guildId);
+        if (guildId !== null && this.guildCalendarIds.has(key)) {
+            return this.guildCalendarIds.get(key);
+        }
+        if (guildId === null && this._calendarId) return this._calendarId;
+        const pending = guildId === null ? this.calendarPromise : this.guildCalendarPromises.get(key);
+        if (!pending) {
             logger.info('Resolving dedicated Google Calendar', { calendarName: this.calendarName });
-            this.calendarPromise = this.findOrCreateCalendar().catch(error => {
-                this.calendarPromise = null;
+            const promise = this.findOrCreateCalendar(guildId).then(calendarId => {
+                if (guildId === null) this._calendarId = calendarId;
+                else this.guildCalendarIds.set(key, calendarId);
+                return calendarId;
+            }).catch(error => {
+                if (guildId === null) this.calendarPromise = null;
+                else this.guildCalendarPromises.delete(key);
                 throw error;
             });
+            if (guildId === null) this.calendarPromise = promise;
+            else this.guildCalendarPromises.set(key, promise);
         }
-        this._calendarId = await this.calendarPromise;
-        return this._calendarId;
+        const result = guildId === null
+            ? this.calendarPromise
+            : this.guildCalendarPromises.get(key);
+        return result;
     }
 
     /**
@@ -354,13 +478,13 @@ class GoogleCalendar {
      * @returns {Promise<string>} Google Calendar ID.
      * @throws {Error} If calendar discovery or creation fails.
      */
-    async findOrCreateCalendar() {
+    async findOrCreateCalendar(guildId = null) {
         let pageToken;
         let pagesRead = 0;
         do {
             const query = new URLSearchParams({ maxResults: '250' });
             if (pageToken) query.set('pageToken', pageToken);
-            const page = await this.request(`/users/me/calendarList?${query}`);
+            const page = await this.request(`/users/me/calendarList?${query}`, {}, guildId);
             pagesRead++;
             const match = (page.items || []).find(calendar =>
                 calendar.summary === this.calendarName &&
@@ -377,7 +501,7 @@ class GoogleCalendar {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ summary: this.calendarName })
-        });
+        }, guildId);
         if (!created.id) {
             const error = new Error('Google Calendar did not return an ID for the new meetup calendar.');
             logger.error(error.message, { calendarName: this.calendarName });
@@ -392,13 +516,13 @@ class GoogleCalendar {
      * @param {object} event - Google Calendar event resource.
      * @returns {Promise<object>} Created event resource.
      */
-    async createEvent(event) {
-        const calendarId = encodeURIComponent(await this.ensureCalendar());
+    async createEvent(event, guildId = null) {
+        const calendarId = encodeURIComponent(await this.ensureCalendar(guildId));
         return this.request(`/calendars/${calendarId}/events?sendUpdates=none`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(event)
-        });
+        }, guildId);
     }
 
     /**
@@ -407,10 +531,10 @@ class GoogleCalendar {
      * @param {string} [sourceCalendarId] - Source calendar ID; defaults to the resolved calendar.
      * @returns {Promise<object|undefined>} Event resource, or undefined for a 404 response.
      */
-    async getEvent(eventId, sourceCalendarId) {
-        const calendarId = encodeURIComponent(sourceCalendarId || await this.ensureCalendar());
+    async getEvent(eventId, sourceCalendarId, guildId = null) {
+        const calendarId = encodeURIComponent(sourceCalendarId || await this.ensureCalendar(guildId));
         try {
-            return await this.request(`/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`);
+            return await this.request(`/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`, {}, guildId);
         } catch (error) {
             if (error.status === 404) {
                 logger.warn('Google Calendar event not found or inaccessible', {
@@ -432,8 +556,8 @@ class GoogleCalendar {
      * @param {string} [sourceCalendarId] - Source calendar ID; defaults to the resolved calendar.
      * @returns {Promise<object>} Updated event resource.
      */
-    async patchEvent(eventId, patch, etag, sourceCalendarId) {
-        const calendarId = encodeURIComponent(sourceCalendarId || await this.ensureCalendar());
+    async patchEvent(eventId, patch, etag, sourceCalendarId, guildId = null) {
+        const calendarId = encodeURIComponent(sourceCalendarId || await this.ensureCalendar(guildId));
         return this.request(`/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`, {
             method: 'PATCH',
             headers: {
@@ -441,20 +565,20 @@ class GoogleCalendar {
                 ...(etag ? { 'If-Match': etag } : {})
             },
             body: JSON.stringify(patch)
-        });
+        }, guildId);
     }
 
     /**
      * Lists every accessible Google Calendar.
      * @returns {Promise<object[]>} Calendar list resources.
      */
-    async listCalendars() {
+    async listCalendars(guildId = null) {
         const calendars = [];
         let pageToken;
         do {
             const query = new URLSearchParams({ maxResults: '250' });
             if (pageToken) query.set('pageToken', pageToken);
-            const page = await this.request(`/users/me/calendarList?${query}`);
+            const page = await this.request(`/users/me/calendarList?${query}`, {}, guildId);
             calendars.push(...(page.items || []));
             pageToken = page.nextPageToken;
         } while (pageToken);
@@ -469,8 +593,8 @@ class GoogleCalendar {
      * @param {boolean} [options.showDeleted=true] - Whether deleted events are included.
      * @returns {Promise<object[]>} Matching event resources.
      */
-    async listEvents({ calendarId, privateExtendedProperty, showDeleted = true } = {}) {
-        const resolvedCalendarId = encodeURIComponent(calendarId || await this.ensureCalendar());
+    async listEvents({ calendarId, privateExtendedProperty, showDeleted = true, guildId = null } = {}) {
+        const resolvedCalendarId = encodeURIComponent(calendarId || await this.ensureCalendar(guildId));
         const events = [];
         let pageToken;
         do {
@@ -482,7 +606,7 @@ class GoogleCalendar {
                 query.set('privateExtendedProperty', privateExtendedProperty);
             }
             if (pageToken) query.set('pageToken', pageToken);
-            const page = await this.request(`/calendars/${resolvedCalendarId}/events?${query}`);
+            const page = await this.request(`/calendars/${resolvedCalendarId}/events?${query}`, {}, guildId);
             events.push(...(page.items || []));
             pageToken = page.nextPageToken;
         } while (pageToken);
@@ -499,7 +623,7 @@ class GoogleCalendar {
      * @param {number} [options.maxResults=25] - Maximum number of instances to return.
      * @returns {Promise<object[]>} Ordered recurring event instances.
      */
-    async listEventInstances(eventId, calendarId, { timeMin, timeMax, maxResults = 25 } = {}) {
+    async listEventInstances(eventId, calendarId, { timeMin, timeMax, maxResults = 25, guildId = null } = {}) {
         const encodedCalendarId = encodeURIComponent(calendarId);
         const encodedEventId = encodeURIComponent(eventId);
         const events = [];
@@ -509,7 +633,7 @@ class GoogleCalendar {
             if (timeMin) query.set('timeMin', timeMin);
             if (timeMax) query.set('timeMax', timeMax);
             if (pageToken) query.set('pageToken', pageToken);
-            const page = await this.request(`/calendars/${encodedCalendarId}/events/${encodedEventId}/instances?${query}`);
+            const page = await this.request(`/calendars/${encodedCalendarId}/events/${encodedEventId}/instances?${query}`, {}, guildId);
             events.push(...(page.items || []));
             pageToken = page.nextPageToken;
         } while (pageToken && events.length < maxResults);

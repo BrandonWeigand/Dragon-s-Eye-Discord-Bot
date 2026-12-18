@@ -41,7 +41,23 @@ function getGoogleAuthPaths(env = process.env) {
     };
 }
 
+/**
+ * Resolves the token path for one Discord server.
+ * @param {NodeJS.ProcessEnv|object} env - Environment values used for path resolution.
+ * @param {string} guildId - Discord server ID.
+ * @returns {string} Absolute OAuth token path.
+ */
+function getGoogleGuildTokenPath(env = process.env, guildId) {
+    const normalizedGuildId = String(guildId || '');
+    if (!/^\d{1,24}$/.test(normalizedGuildId)) {
+        throw new Error('A valid Discord server ID is required for Google authorization.');
+    }
+    const directory = resolveGoogleAuthPath(env, 'GOOGLE_GUILD_TOKEN_DIR', '.google-guild-tokens');
+    return path.join(directory, `${normalizedGuildId}.json`);
+}
+
 module.exports = {
     getGoogleAuthPaths,
+    getGoogleGuildTokenPath,
     resolveGoogleAuthPath
 };

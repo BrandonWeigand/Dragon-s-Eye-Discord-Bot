@@ -666,7 +666,7 @@ async function getSourceEventLocation(sourceLocation) {
  * Implements getSourceEventOccurrences.
  * @returns {*} Operation result.
  */
-async function getSourceEventOccurrences(sourceEvent, calendarId) {
+async function getSourceEventOccurrences(sourceEvent, calendarId, guildId) {
     const recurringMasterId = sourceEvent.recurringEventId || (sourceEvent.recurrence?.length ? sourceEvent.id : null);
     if (!recurringMasterId) return { events: [sourceEvent], recurring: false, truncated: false };
 
@@ -675,7 +675,8 @@ async function getSourceEventOccurrences(sourceEvent, calendarId) {
     const occurrences = await googleCalendar.listEventInstances(recurringMasterId, calendarId, {
         timeMin,
         timeMax,
-        maxResults: maxRecurringMeetupPosts + 1
+        maxResults: maxRecurringMeetupPosts + 1,
+        guildId
     });
     const upcoming = occurrences.filter(event => event.status !== 'cancelled');
     const truncated = upcoming.length > maxRecurringMeetupPosts;
@@ -702,7 +703,7 @@ async function publishMeetupPost(channel, meetup) {
         embeds: [buildEmbed(meetupWithWeather)],
         components: meetupCommandHelpers.buildComponents(meetupWithWeather)
     });
-    const linkedMeetup = await meetupStore.attachMessage(calendarMeetup.id, message.id);
+    const linkedMeetup = await meetupStore.attachMessage(calendarMeetup.id, message.id, meetup.guildId);
     await message.edit({
         embeds: [buildEmbed({ ...linkedMeetup, weather: meetupWithWeather.weather })],
         components: meetupCommandHelpers.buildComponents(linkedMeetup)
@@ -765,9 +766,9 @@ async function executePost(interaction, config) {
         await interaction.reply({ content: error.message, flags: MessageFlags.Ephemeral });
         return;
     }
-    if (!meetupStore.isConfigured()) {
+    if (!meetupStore.isConfigured(interaction.guildId)) {
         await interaction.reply({
-            content: 'Google Calendar authentication is not configured. On Render, set GCP_WORKLOAD_IDENTITY_PROVIDER for managed identity or GOOGLE_SERVICE_ACCOUNT_JSON; for local development, run npm run setup:google.',
+            content: 'Google Calendar is not connected for this server. A server owner can run `/admin google-auth action:connect` to connect an account in a browser.',
             flags: MessageFlags.Ephemeral
         });
         return;
@@ -782,7 +783,11 @@ async function executePost(interaction, config) {
             await interaction.editReply('Choose a server text channel where the bot can post meetup messages.');
             return;
         }
-        const sourceEvent = await googleCalendar.getEvent(eventReference.eventId, eventReference.calendarId);
+        const sourceEvent = await googleCalendar.getEvent(
+            eventReference.eventId,
+            eventReference.calendarId,
+            interaction.guildId
+        );
         if (!sourceEvent) {
             await interaction.editReply('Google Calendar could not return that event. Verify the URL and share its source calendar with the bot’s active Google identity (Calendar Reader access; Writer is needed for RSVP updates). Google can return 404 when that identity lacks access.');
             return;
@@ -792,7 +797,11 @@ async function executePost(interaction, config) {
             return;
         }
 
-        const occurrenceResult = await getSourceEventOccurrences(sourceEvent, eventReference.calendarId);
+        const occurrenceResult = await getSourceEventOccurrences(
+            sourceEvent,
+            eventReference.calendarId,
+            interaction.guildId
+        );
         if (!occurrenceResult.events.length) {
             await interaction.editReply('This recurring event has no upcoming occurrences in the next 90 days.');
             return;
@@ -865,7 +874,11 @@ async function resolveEventMeetup(interaction, eventUrl, messageId) {
         await interaction.editReply(error.message);
         return undefined;
     }
-    const event = await googleCalendar.getEvent(reference.eventId, reference.calendarId);
+    const event = await googleCalendar.getEvent(
+        reference.eventId,
+        reference.calendarId,
+        interaction.guildId
+    );
     if (!event) {
         await interaction.editReply('Google Calendar could not return that event. Verify the URL and share its source calendar with the bot’s active Google identity. Google can return 404 when that identity lacks access.');
         return undefined;
@@ -1124,7 +1137,7 @@ module.exports = {
             await interaction.followUp({ content: 'This meetup was cancelled in Google Calendar; RSVPs are closed.', flags: MessageFlags.Ephemeral });
             return;
         }
-        const updatedMeetup = await meetupStore.setRsvp(meetupId, interaction.user.id, response);
+        const updatedMeetup = await meetupStore.setRsvp(meetupId, interaction.user.id, response, interaction.guildId);
         if (!updatedMeetup) {
             await interaction.followUp({ content: 'This meetup is no longer available.', flags: MessageFlags.Ephemeral });
             return;

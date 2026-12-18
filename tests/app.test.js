@@ -16,7 +16,9 @@ const RestManager = require('../utils/restManager');
 const sheetsStateMirror = require('../utils/google/sheets');
 const logger = require('../utils/logger');
 const { hydrateInteractionState, runGuildInteraction } = require('../utils/google/guildState');
-const { getGoogleAuthPaths } = require('../utils/google/authPaths');
+const { getGoogleAuthPaths, getGoogleGuildTokenPath } = require('../utils/google/authPaths');
+const GoogleOAuth = require('../utils/google/oauth').GoogleOAuth;
+const googleTokenStore = require('../utils/google/tokenStore');
 const GoogleCalendar = require('../utils/google/calendar').GoogleCalendar;
 const startHealthServer = require('../utils/healthServer');
 const startKeepAlive = require('../utils/keepAlive');
@@ -238,6 +240,119 @@ test('Google OAuth file paths use configurable environment values', () => {
     );
 });
 
+test('Google OAuth setup creates a signed per-server browser flow that survives a process restart', async t => {
+    const tokenDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'google-guild-oauth-test-'));
+    t.after(() => fs.rmSync(tokenDirectory, { recursive: true, force: true }));
+    const redirectUri = 'https://bot.example.test/google/oauth/callback';
+    const env = {
+        GOOGLE_OAUTH_CLIENT_ID: 'web-client-id',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'web-client-secret',
+        GOOGLE_OAUTH_REDIRECT_URI: redirectUri,
+        GOOGLE_GUILD_TOKEN_DIR: tokenDirectory
+    };
+    let authorizationOptions;
+    const clientFactory = () => ({
+        generateAuthUrl(options) {
+            authorizationOptions = options;
+            const url = new URL('https://accounts.google.com/o/oauth2/auth');
+            url.searchParams.set('state', options.state);
+            return url.toString();
+        },
+        async getToken(code) {
+            assert.equal(code, 'google-auth-code');
+            return { tokens: { refresh_token: 'guild-refresh-token' } };
+        }
+    });
+    const firstProcess = new GoogleOAuth({
+        env,
+        clientFactory,
+        afterAuthorized: async () => {}
+    });
+    const authorizationUrl = new URL(firstProcess.createAuthorizationUrl('123', '456'));
+    const state = authorizationUrl.searchParams.get('state');
+    assert.equal(authorizationOptions.access_type, 'offline');
+    assert.equal(authorizationOptions.prompt, 'consent');
+    assert.ok(authorizationOptions.scope.includes('https://www.googleapis.com/auth/spreadsheets'));
+
+    let savedTokens;
+    const restartedProcess = new GoogleOAuth({
+        env,
+        clientFactory,
+        saveTokens: async (guildId, tokens) => {
+            savedTokens = { guildId, tokens };
+        },
+        afterAuthorized: async () => {}
+    });
+    const result = await restartedProcess.handleCallback(
+        `${redirectUri}?code=google-auth-code&state=${encodeURIComponent(state)}`
+    );
+    assert.equal(result.statusCode, 200);
+    assert.equal(savedTokens.guildId, '123');
+    assert.equal(savedTokens.tokens.refresh_token, 'guild-refresh-token');
+
+    const invalid = await restartedProcess.handleCallback(
+        `${redirectUri}?code=google-auth-code&state=${encodeURIComponent(`${state}tampered`)}`
+    );
+    assert.equal(invalid.statusCode, 400);
+});
+
+test('Google OAuth token paths are isolated by Discord server', () => {
+    const tokenDirectory = path.join(os.tmpdir(), 'google-guild-token-paths');
+    assert.equal(
+        getGoogleGuildTokenPath({ GOOGLE_GUILD_TOKEN_DIR: tokenDirectory }, '123'),
+        path.join(tokenDirectory, '123.json')
+    );
+    assert.notEqual(
+        getGoogleGuildTokenPath({ GOOGLE_GUILD_TOKEN_DIR: tokenDirectory }, '123'),
+        getGoogleGuildTokenPath({ GOOGLE_GUILD_TOKEN_DIR: tokenDirectory }, '456')
+    );
+    assert.throws(() => getGoogleGuildTokenPath({}, '../bad-id'), /valid Discord server ID/);
+});
+
+test('per-server Google refresh tokens are encrypted on disk and need the host secret to read', t => {
+    const tokenDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'google-encrypted-token-test-'));
+    t.after(() => fs.rmSync(tokenDirectory, { recursive: true, force: true }));
+    const env = {
+        GOOGLE_OAUTH_CLIENT_SECRET: 'test-secret',
+        GOOGLE_GUILD_TOKEN_DIR: tokenDirectory
+    };
+
+    googleTokenStore.writeGuildTokens(env, '123', { refresh_token: 'private-refresh-token' });
+    const stored = JSON.parse(fs.readFileSync(getGoogleGuildTokenPath(env, '123'), 'utf8'));
+    assert.equal(stored.version, 1);
+    assert.equal(Object.prototype.hasOwnProperty.call(stored, 'refresh_token'), false);
+    assert.equal(
+        googleTokenStore.readGuildTokens(env, '123').refresh_token,
+        'private-refresh-token'
+    );
+    assert.throws(
+        () => googleTokenStore.readGuildTokens({ ...env, GOOGLE_OAUTH_CLIENT_SECRET: 'other-secret' }, '123')
+    );
+});
+
+test('Google Calendar loads distinct OAuth tokens for different Discord servers', t => {
+    const tokenDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'google-guild-calendar-test-'));
+    t.after(() => fs.rmSync(tokenDirectory, { recursive: true, force: true }));
+    const env = {
+        RENDER: 'true',
+        GOOGLE_GUILD_TOKEN_DIR: tokenDirectory,
+        GOOGLE_OAUTH_CLIENT_ID: 'web-client-id',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'web-client-secret',
+        GOOGLE_OAUTH_REDIRECT_URI: 'https://bot.example.test/google/oauth/callback'
+    };
+    for (const [guildId, refreshToken] of [['123', 'guild-one-token'], ['456', 'guild-two-token']]) {
+        googleTokenStore.writeGuildTokens(env, guildId, { refresh_token: refreshToken });
+    }
+
+    const calendar = new GoogleCalendar(env);
+    const guildOneClient = calendar.loadAuthClient('123');
+    const guildTwoClient = calendar.loadAuthClient('456');
+    assert.notEqual(guildOneClient, guildTwoClient);
+    assert.equal(guildOneClient.credentials.refresh_token, 'guild-one-token');
+    assert.equal(guildTwoClient.credentials.refresh_token, 'guild-two-token');
+    assert.equal(calendar.isConfiguredForGuild('123'), true);
+});
+
 test('Google service-account credentials support noninteractive hosted setup', () => {
     const calendar = new GoogleCalendar({
         RENDER: 'true',
@@ -293,7 +408,7 @@ test('Google invalid_grant errors explain how to restore hosted authorization', 
     await assert.rejects(
         calendar.getAccessToken(),
         error => error.code === 'GOOGLE_OAUTH_INVALID_GRANT' &&
-            /GCP_WORKLOAD_IDENTITY_PROVIDER/.test(error.message)
+            /admin google-auth/.test(error.message)
     );
 });
 
@@ -304,7 +419,7 @@ test('Google ADC missing tokens fail with an explicit authorization error', asyn
     await assert.rejects(calendar.getAccessToken(), /Failed to retrieve access token/);
 });
 
-test('Google Sheets guild mappings can be loaded from host environment configuration', t => {
+test('Discord-configured Google Sheets mappings override host defaults', t => {
     const configDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'sheets-env-config-test-'));
     t.after(() => fs.rmSync(configDirectory, { recursive: true, force: true }));
     fs.writeFileSync(path.join(configDirectory, 'guild-spreadsheets.json'), JSON.stringify({
@@ -322,9 +437,29 @@ test('Google Sheets guild mappings can be loaded from host environment configura
     });
 
     assert.deepEqual(mirror.readGuildSpreadsheetIds(), {
-        '123': 'env-sheet',
+        '123': 'file-sheet',
         '456': 'another-sheet'
     });
+});
+
+test('Google Sheets API requests use the OAuth identity for the requested Discord server', async () => {
+    const requestedGuildIds = [];
+    const mirror = new GoogleSheetsStateMirror({
+        authProvider: {
+            async getAccessToken(guildId) {
+                requestedGuildIds.push(guildId);
+                return 'test-access-token';
+            }
+        },
+        apiClient: {
+            async request() {
+                return { ok: true };
+            }
+        }
+    });
+
+    await mirror.request('/spreadsheets/server-sheet', {}, '123');
+    assert.deepEqual(requestedGuildIds, ['123']);
 });
 
 test('Render health endpoint responds over HTTP', async t => {
@@ -976,11 +1111,11 @@ test('Google Sheets 403 diagnostics identify the required configuration checks',
 
     await assert.rejects(
         mirror.request('/spreadsheets/test-sheet'),
-        /insufficient authentication scopes.*OAuth token.*Sheets scope.*do not run setup commands on Render/
+        /insufficient authentication scopes.*Google account.*Sheets scope.*google-auth action:connect/
     );
 });
 
-test('Google Sheets permission errors explain service-account Editor access without CLI setup', async () => {
+test('Google Sheets permission errors explain per-server account Editor access without CLI setup', async () => {
     const mirror = new GoogleSheetsStateMirror({
         env: {
             GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
@@ -1004,7 +1139,7 @@ test('Google Sheets permission errors explain service-account Editor access with
         error => {
             assert.equal(error.status, 403);
             assert.match(error.message, /Share this exact spreadsheet.*Editor/);
-            assert.match(error.message, /client_email in GOOGLE_SERVICE_ACCOUNT_JSON/);
+            assert.match(error.message, /Google account connected for this Discord server/);
             assert.match(error.message, /Calendar Writer access is separate/);
             assert.match(error.message, /do not require command-line setup/);
             return true;

@@ -26,7 +26,7 @@ The server owner and `BOOTSTRAP_ADMIN_IDS` users have admin access. Explicit gui
 1. Invite the bot with the application-command and message permissions required to post polls.
 2. Run `/wyr admin setup` in the guild (optionally choose a default poll channel, K-factor, and match pool size). The setup user is added as an initial project admin if they do not already have an access entry.
 3. Add at least two scenarios, then start a poll.
-4. Run `npm run setup:google` and authorize the Sheets scope, then connect an editable sheet for this guild with `/admin setup google_sheet_url:<share link>`. Startup and guild interactions hydrate from Sheets; mutations wait for the Sheets write before updating the local cache. `/admin data-sync push` is an explicit local-to-Sheets overwrite.
+4. For local development, run `npm run setup:google`. On a hosted deployment, a server owner can connect Google through `/admin google-auth action:connect` in Discord. Then connect an editable sheet for this guild with `/admin setup google_sheet_url:<share link>`. Startup and guild interactions hydrate from Sheets; mutations wait for the Sheets write before updating the local cache. `/admin data-sync push` is an explicit local-to-Sheets overwrite.
 
 The command is discovered through the bot's recursive `*.discord-command.js` loader. Project button, ready, and shutdown handlers use recursive `*.discord-event.js` discovery.
 
