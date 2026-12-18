@@ -19,6 +19,7 @@ const { hydrateInteractionState, runGuildInteraction } = require('../utils/googl
 const { getGoogleAuthPaths } = require('../utils/google/authPaths');
 const GoogleCalendar = require('../utils/google/calendar').GoogleCalendar;
 const startHealthServer = require('../utils/healthServer');
+const startKeepAlive = require('../utils/keepAlive');
 
 /**
  * Implements findProjectCommands.
@@ -316,6 +317,43 @@ test('Render health endpoint responds over HTTP', async t => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/healthz`);
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { status: 'ok' });
+});
+
+test('configured keep-alive pings its URL every 45 seconds and stops cleanly', async () => {
+    let scheduledCallback;
+    let scheduledInterval;
+    let cancelledTimer;
+    let request;
+    const warnings = [];
+    const stop = startKeepAlive({
+        url: 'https://example.test/healthz',
+        logger: { warn: (...args) => warnings.push(args) },
+        fetchImpl: async (url, options) => {
+            request = { url: url.toString(), method: options.method };
+            return { ok: false, status: 503, body: null };
+        },
+        schedule(callback, interval) {
+            scheduledCallback = callback;
+            scheduledInterval = interval;
+            return { unref() {} };
+        },
+        cancel(timer) {
+            cancelledTimer = timer;
+        }
+    });
+
+    assert.equal(scheduledInterval, 45_000);
+    scheduledCallback();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(request, {
+        url: 'https://example.test/healthz',
+        method: 'GET'
+    });
+    assert.equal(warnings[0][0], 'Keep-alive ping returned a non-success HTTP status');
+    assert.deepEqual(warnings[0][1], { status: 503 });
+
+    stop();
+    assert.ok(cancelledTimer);
 });
 
 test('logger keeps Discord API errors readable and redacts interaction tokens', () => {
