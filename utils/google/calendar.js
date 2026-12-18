@@ -383,7 +383,11 @@ class GoogleCalendar {
             return await this.request(`/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`);
         } catch (error) {
             if (error.status === 404) {
-                logger.warn('Google Calendar event not found', { eventId, calendarId: sourceCalendarId || this.calendarId });
+                logger.warn('Google Calendar event not found or inaccessible', {
+                    eventId,
+                    calendarId: sourceCalendarId || this.calendarId,
+                    accessHint: 'Verify the event and calendar ID, and share the source calendar with the active Google identity; Calendar API can return 404 when access is missing.'
+                });
                 return undefined;
             }
             throw error;

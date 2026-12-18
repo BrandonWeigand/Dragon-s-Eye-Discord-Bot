@@ -10,6 +10,7 @@ const path = require('node:path');
 const test = require('node:test');
 const googleCalendar = require('../../utils/google/calendar');
 const googleMaps = require('../../utils/google/maps');
+const logger = require('../../utils/logger');
 const meetupCommand = require('./meetup.discord-command');
 const MeetupConfigStore = require('./MeetupConfigStore').MeetupConfigStore;
 const sheetsStateMirror = require('../../utils/google/sheets');
@@ -43,6 +44,29 @@ test('Google Calendar rejects URLs without event references', () => {
         () => googleCalendar.parseEventReference('https://calendar.google.com/calendar'),
         /Use an event link/
     );
+});
+
+test('Google Calendar 404 diagnostics explain inaccessible source calendars', async () => {
+    const originalRequest = googleCalendar.request;
+    const originalWarn = logger.warn;
+    let warning;
+    googleCalendar.request = async () => {
+        const error = new Error('Not Found');
+        error.status = 404;
+        throw error;
+    };
+    logger.warn = (message, metadata) => {
+        warning = { message, metadata };
+    };
+
+    try {
+        assert.equal(await googleCalendar.getEvent('event-id', 'calendar@example.test'), undefined);
+        assert.equal(warning.message, 'Google Calendar event not found or inaccessible');
+        assert.match(warning.metadata.accessHint, /share the source calendar/);
+    } finally {
+        googleCalendar.request = originalRequest;
+        logger.warn = originalWarn;
+    }
 });
 
 test('Meetup event references fall back to the configured guild calendar ID', () => {

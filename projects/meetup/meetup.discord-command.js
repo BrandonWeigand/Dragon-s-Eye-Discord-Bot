@@ -784,7 +784,7 @@ async function executePost(interaction, config) {
         }
         const sourceEvent = await googleCalendar.getEvent(eventReference.eventId, eventReference.calendarId);
         if (!sourceEvent) {
-            await interaction.editReply('Google Calendar could not find that event. Check that the event is shared with the bot and the URL is complete.');
+            await interaction.editReply('Google Calendar could not return that event. Verify the URL and share its source calendar with the bot’s active Google identity (Calendar Reader access; Writer is needed for RSVP updates). Google can return 404 when that identity lacks access.');
             return;
         }
         if (sourceEvent.status === 'cancelled') {
@@ -867,7 +867,7 @@ async function resolveEventMeetup(interaction, eventUrl, messageId) {
     }
     const event = await googleCalendar.getEvent(reference.eventId, reference.calendarId);
     if (!event) {
-        await interaction.editReply('Google Calendar could not find that event.');
+        await interaction.editReply('Google Calendar could not return that event. Verify the URL and share its source calendar with the bot’s active Google identity. Google can return 404 when that identity lacks access.');
         return undefined;
     }
     const meetup = findGuildMeetup(event, interaction.guildId, messageId);
