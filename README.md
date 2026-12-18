@@ -85,6 +85,10 @@ TMP_PATH=C:/temp
 | `SERVER_ID` | Guild ID used for guild-scoped command deployment |
 | `DEBUG_LVL` | Log threshold: `DEBUG`, `INFO`, `EVENT`, `WARN`, `ERROR`, or `NONE` |
 | `TMP_PATH` | Base directory for logs and cache files |
+| `GOOGLE_CREDENTIALS_PATH` | Google OAuth Desktop credential JSON path. Relative paths resolve from the application root. |
+| `GOOGLE_TOKEN_PATH` | Google OAuth refresh-token JSON path. Relative paths resolve from the application root. |
+| `GOOGLE_CALENDAR_ID` | Optional non-primary Google Calendar ID. |
+| `GOOGLE_CALENDAR_NAME` | Display name used when creating a dedicated Google Calendar. |
 
 When `TMP_PATH` is set, the logger writes to `TMP_PATH/discord-bot-APP_ID/bot.log` and the cache manager writes to `TMP_PATH/discord-bot-APP_ID/cache/`. When it is unset, the app uses the platform's per-user cache and log locations (for example `%LOCALAPPDATA%` on Windows and `$XDG_CACHE_HOME` or `~/.cache` on Linux). Missing `APP_ID` values use the stable `discordbot-v2` directory name.
 
@@ -224,6 +228,12 @@ The repository also contains optional Google-related variables and utilities:
 - `GOOGLE_CALENDAR_NAME`
 
 The calendar utility is [calendar.js](utils/google/calendar.js). It reads OAuth desktop credentials from `credentials.json` and a refresh token from `.google-token.json`. Run `npm run setup:google` to create the token file.
+
+The OAuth locations are configurable with `GOOGLE_CREDENTIALS_PATH` and
+`GOOGLE_TOKEN_PATH`. Relative values are resolved from the application project
+root; absolute values are used unchanged. Both `npm run setup:google` and the
+runtime Calendar client use the same resolved paths. If a relative or absolute
+token directory does not exist, setup and token refresh create it.
 
 ## Source-file documentation guide
 

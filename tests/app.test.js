@@ -16,6 +16,7 @@ const RestManager = require('../utils/restManager');
 const sheetsStateMirror = require('../utils/google/sheets');
 const logger = require('../utils/logger');
 const { hydrateInteractionState, runGuildInteraction } = require('../utils/google/guildState');
+const { getGoogleAuthPaths } = require('../utils/google/authPaths');
 
 /**
  * Implements findProjectCommands.
@@ -208,6 +209,30 @@ test('all project slash-command names are unique', () => {
     const names = commandFiles.map(file => require(file).data.name);
 
     assert.equal(new Set(names).size, names.length, `Duplicate slash-command names found: ${names.join(', ')}`);
+});
+
+test('Google OAuth file paths use configurable environment values', () => {
+    const defaults = getGoogleAuthPaths({});
+    assert.equal(
+        defaults.credentialsPath,
+        path.resolve(__dirname, '../credentials.json')
+    );
+    assert.equal(
+        defaults.tokenPath,
+        path.resolve(__dirname, '../.google-token.json')
+    );
+
+    const absoluteCredentials = path.join(os.tmpdir(), 'google-credentials.json');
+    const configured = getGoogleAuthPaths({
+        GOOGLE_CREDENTIALS_PATH: absoluteCredentials,
+        GOOGLE_TOKEN_PATH: 'secrets/google-token.json'
+    });
+
+    assert.equal(configured.credentialsPath, absoluteCredentials);
+    assert.equal(
+        configured.tokenPath,
+        path.resolve(__dirname, '../secrets/google-token.json')
+    );
 });
 
 test('logger keeps Discord API errors readable and redacts interaction tokens', () => {

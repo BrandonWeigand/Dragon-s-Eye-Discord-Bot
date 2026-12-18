@@ -9,9 +9,11 @@ const logger = require('../../logger');
 const fs = require('node:fs');
 const path = require('node:path');
 const { authenticate } = require('@google-cloud/local-auth');
+const { getGoogleAuthPaths } = require('../authPaths');
 
-const credentialsPath = path.join(__dirname, '../../../credentials.json');
-const tokenPath = path.join(__dirname, '../../../.google-token.json');
+const authPaths = getGoogleAuthPaths(process.env);
+const credentialsPath = authPaths.credentialsPath;
+const tokenPath = authPaths.tokenPath;
 const scopes = [
     'https://www.googleapis.com/auth/calendar.events',
     'https://www.googleapis.com/auth/calendar.calendars',
@@ -29,7 +31,7 @@ class GoogleCalendarSetup {
      */
     async run() {
         if (!fs.existsSync(credentialsPath)) {
-            const error = new Error('Download your Google OAuth Desktop app JSON and save it as credentials.json in the project root.');
+            const error = new Error(`Google OAuth credentials file was not found at ${credentialsPath}. Download the Desktop app JSON or set GOOGLE_CREDENTIALS_PATH.`);
             logger.error('Google Calendar setup is missing OAuth credentials', { error: error.message });
             throw error;
         }
@@ -53,6 +55,7 @@ class GoogleCalendarSetup {
         }
 
         try {
+            fs.mkdirSync(path.dirname(tokenPath), { recursive: true });
             fs.writeFileSync(tokenPath, JSON.stringify(tokens, null, 2), {
                 encoding: 'utf8',
                 mode: 0o600

@@ -9,11 +9,10 @@ const path = require('node:path');
 const { OAuth2Client } = require('google-auth-library');
 const RestClient = require('../restManager');
 const logger = require('../logger');
+const { getGoogleAuthPaths } = require('./authPaths');
 
 const restClient = new RestClient();
 const calendarApiUrl = 'https://www.googleapis.com/calendar/v3';
-const credentialsPath = path.join(__dirname, '../../credentials.json');
-const tokenPath = path.join(__dirname, '../../.google-token.json');
 const defaultCalendarName = "Dragon's Eye Calendar";
 
 /**
@@ -30,6 +29,9 @@ class GoogleCalendar {
         this.authClient = null;
         this._calendarId = null;
         this.calendarPromise = null;
+        const authPaths = getGoogleAuthPaths(env);
+        this.credentialsPath = authPaths.credentialsPath;
+        this.tokenPath = authPaths.tokenPath;
     }
 
     /**
@@ -103,7 +105,7 @@ class GoogleCalendar {
      * @returns {boolean} True when both required OAuth files are present.
      */
     isConfigured() {
-        return Boolean(fs.existsSync(credentialsPath) && fs.existsSync(tokenPath));
+        return Boolean(fs.existsSync(this.credentialsPath) && fs.existsSync(this.tokenPath));
     }
 
     /**
@@ -120,7 +122,7 @@ class GoogleCalendar {
 
         let credentials;
         try {
-            credentials = JSON.parse(fs.readFileSync(credentialsPath, 'utf8'));
+            credentials = JSON.parse(fs.readFileSync(this.credentialsPath, 'utf8'));
         } catch (error) {
             logger.error('Unable to read Google OAuth credentials', { error: error.message });
             throw error;
@@ -134,7 +136,7 @@ class GoogleCalendar {
         }
         let tokens;
         try {
-            tokens = JSON.parse(fs.readFileSync(tokenPath, 'utf8'));
+            tokens = JSON.parse(fs.readFileSync(this.tokenPath, 'utf8'));
         } catch (error) {
             logger.error('Unable to read Google OAuth token file', { error: error.message });
             throw error;
@@ -154,8 +156,9 @@ class GoogleCalendar {
         this.authClient.setCredentials(tokens);
         this.authClient.on('tokens', refreshedTokens => {
             try {
-                const currentTokens = JSON.parse(fs.readFileSync(tokenPath, 'utf8'));
-                fs.writeFileSync(tokenPath, JSON.stringify({ ...currentTokens, ...refreshedTokens }, null, 2), {
+                const currentTokens = JSON.parse(fs.readFileSync(this.tokenPath, 'utf8'));
+                fs.mkdirSync(path.dirname(this.tokenPath), { recursive: true });
+                fs.writeFileSync(this.tokenPath, JSON.stringify({ ...currentTokens, ...refreshedTokens }, null, 2), {
                     encoding: 'utf8',
                     mode: 0o600
                 });
