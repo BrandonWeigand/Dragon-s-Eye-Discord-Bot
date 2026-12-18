@@ -17,7 +17,8 @@ module.exports = {
  * @returns {*|Promise<*>} Operation result.
  */
     async execute(interaction) {
-        const sent = await interaction.reply({ content: 'Pinging...', fetchReply: true });
+        await interaction.reply({ content: 'Pinging...' });
+        const sent = await interaction.fetchReply();
         const latency = sent.createdTimestamp - interaction.createdTimestamp;
         const emoji = emojiManager.getRandomEmoji();
 

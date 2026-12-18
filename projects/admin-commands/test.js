@@ -535,6 +535,8 @@ test('existing ping command continues to report roundtrip and websocket latency'
  */
         async reply(payload) {
             replies.push(payload);
+        },
+        async fetchReply() {
             return { createdTimestamp: 1125 };
         },
 /**
@@ -548,6 +550,7 @@ test('existing ping command continues to report roundtrip and websocket latency'
 
     await command.execute(interaction);
     assert.equal(replies[0].content, 'Pinging...');
+    assert.equal('fetchReply' in replies[0], false);
     assert.match(replies[1], /125ms/);
     assert.match(replies[1], /42ms/);
 });
