@@ -350,10 +350,38 @@ test('configured keep-alive pings its URL every 45 seconds and stops cleanly', a
         method: 'GET'
     });
     assert.equal(warnings[0][0], 'Keep-alive ping returned a non-success HTTP status');
-    assert.deepEqual(warnings[0][1], { status: 503 });
+    assert.deepEqual(warnings[0][1], {
+        host: 'example.test',
+        status: 503
+    });
 
     stop();
     assert.ok(cancelledTimer);
+});
+
+test('keep-alive reports aborted requests as endpoint timeouts', async () => {
+    let scheduledCallback;
+    const warnings = [];
+    const stop = startKeepAlive({
+        url: 'https://example.test/healthz',
+        logger: { warn: (...args) => warnings.push(args) },
+        fetchImpl: async () => {
+            throw new DOMException('This operation was aborted', 'AbortError');
+        },
+        schedule(callback) {
+            scheduledCallback = callback;
+            return { unref() {} };
+        },
+        cancel() {}
+    });
+
+    scheduledCallback();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(warnings[0], [
+        'Keep-alive ping timed out',
+        { host: 'example.test', timeoutMs: 10_000 }
+    ]);
+    stop();
 });
 
 test('logger keeps Discord API errors readable and redacts interaction tokens', () => {

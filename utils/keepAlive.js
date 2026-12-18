@@ -55,12 +55,23 @@ function startKeepAlive({
             await response.body?.cancel();
             if (!response.ok && !stopped) {
                 logger.warn('Keep-alive ping returned a non-success HTTP status', {
+                    host: target.host,
                     status: response.status
                 });
             }
         } catch (error) {
             if (!stopped) {
-                logger.warn('Keep-alive ping failed', { error: error.message });
+                if (controller.signal.aborted || error?.name === 'AbortError') {
+                    logger.warn('Keep-alive ping timed out', {
+                        host: target.host,
+                        timeoutMs: REQUEST_TIMEOUT_MS
+                    });
+                } else {
+                    logger.warn('Keep-alive ping failed', {
+                        host: target.host,
+                        error: error?.message || String(error)
+                    });
+                }
             }
         } finally {
             clearTimeout(timeout);
