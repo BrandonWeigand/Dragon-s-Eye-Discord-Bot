@@ -893,7 +893,39 @@ test('Google Sheets 403 diagnostics identify the required configuration checks',
 
     await assert.rejects(
         mirror.request('/spreadsheets/test-sheet'),
-        /insufficient authentication scopes.*rerun `npm run setup:google`/
+        /insufficient authentication scopes.*OAuth token.*Sheets scope.*do not run setup commands on Render/
+    );
+});
+
+test('Google Sheets permission errors explain service-account Editor access without CLI setup', async () => {
+    const mirror = new GoogleSheetsStateMirror({
+        env: {
+            GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+                type: 'service_account',
+                client_email: 'bot@example.iam.gserviceaccount.com'
+            })
+        },
+        authProvider: { getAccessToken: async () => 'test-token' },
+        apiClient: {
+            async request() {
+                const error = new Error('REST request failed with status 403 Forbidden');
+                error.status = 403;
+                error.providerMessage = 'The caller does not have permission';
+                throw error;
+            }
+        }
+    });
+
+    await assert.rejects(
+        mirror.request('/spreadsheets/test-sheet'),
+        error => {
+            assert.equal(error.status, 403);
+            assert.match(error.message, /Share this exact spreadsheet.*Editor/);
+            assert.match(error.message, /client_email in GOOGLE_SERVICE_ACCOUNT_JSON/);
+            assert.match(error.message, /Calendar Writer access is separate/);
+            assert.match(error.message, /do not require command-line setup/);
+            return true;
+        }
     );
 });
 

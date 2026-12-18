@@ -153,6 +153,8 @@ Set these values in the Render service's Environment settings:
 - `GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON` with mappings such as `{"123456789012345678":"spreadsheet_id"}`. Configure this in Render rather than relying on `/admin setup` to save a local mapping, because Render's free filesystem is ephemeral.
 - `GOOGLE_CALENDAR_ID` if the bot uses a shared calendar
 
+Share each configured spreadsheet with the active service-account email as **Editor**. For key-based auth, use `client_email` from `GOOGLE_SERVICE_ACCOUNT_JSON`; for OIDC, use `GCP_SERVICE_ACCOUNT_EMAIL`. Calendar Writer permission does not grant spreadsheet access. On startup, the bot creates or migrates its Sheets tabs and hydrates state automatically; no shell or CLI setup command is needed on Render.
+
 For OIDC, configure a GCP workload identity pool/provider for Render, grant the Render principal `Workload Identity User` on the service account, and grant that service account access to the APIs and resources it needs. Share the target spreadsheet and calendar with the service account, then set the provider and service-account email in Render. Render sets `GOOGLE_APPLICATION_CREDENTIALS` itself; do not set that variable manually. The bot then uses rotating short-lived credentials without a downloaded key.
 
 For key-based authentication, create a Google service-account key and put its full JSON in Render's `GOOGLE_SERVICE_ACCOUNT_JSON` secret variable. Enable the Google Calendar and Sheets APIs and share the target spreadsheet and calendar with the service account's `client_email`. Keep the key and Discord token in Render's secret settings, never in the repository. When OIDC variables are present, OIDC takes precedence over the key JSON; otherwise the key JSON is used.

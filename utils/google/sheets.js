@@ -173,13 +173,17 @@ class GoogleSheetsStateMirror {
             });
         } catch (error) {
             if (error.status !== 403) throw error;
+            const providerMessage = error.providerMessage || error.message;
+            const scopeDenied = /insufficient authentication scopes|insufficient.*scope/i.test(providerMessage);
+            const guidance = scopeDenied
+                ? 'The OAuth token may be missing the Google Sheets scope. Reauthorize OAuth locally with Sheets access and replace the saved token; do not run setup commands on Render. Service-account and OIDC credentials already request the Sheets scope.'
+                : 'Share this exact spreadsheet with the deployment identity as Editor. For key-based service-account auth, use the client_email in GOOGLE_SERVICE_ACCOUNT_JSON; for Render OIDC, use GCP_SERVICE_ACCOUNT_EMAIL. Calendar Writer access is separate. Verify the configured spreadsheet ID.';
             const denied = new Error(
-                `Google Sheets access was denied (403): ${error.providerMessage || error.message} ` +
-                'Check that the Sheets API is enabled, rerun `npm run setup:google` to grant the spreadsheets OAuth scope, ' +
-                'and ensure the authorized Google account can edit the target spreadsheet.'
+                `Google Sheets access was denied (403): ${providerMessage}. ${guidance} ` +
+                'Also verify that the Google Sheets API is enabled. Render deployments do not require command-line setup.'
             );
             denied.status = error.status;
-            denied.providerMessage = error.providerMessage || '';
+            denied.providerMessage = providerMessage;
             throw denied;
         }
     }
