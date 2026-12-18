@@ -3,7 +3,7 @@ services:
     name: discordbot-v2
     runtime: node
     plan: free
-    buildCommand: npm ci
+    buildCommand: npm ci && npm test
     startCommand: npm start
     healthCheckPath: /healthz
     envVars:

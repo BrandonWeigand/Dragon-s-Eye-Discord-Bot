@@ -142,7 +142,7 @@ For local OAuth, run `npm run setup:google` and grant the Sheets scope; the auth
 
 ## Deploying to Render
 
-The included [render.yaml](render.yaml) configures a free Node web service, `npm ci`, `npm start`, and the `/healthz` health check. The app binds to Render's `PORT` on `0.0.0.0`; there is no need to run `npm run setup` as part of deployment.
+The included [render.yaml](render.yaml) configures a free Node web service, runs `npm ci` and `npm test` during the build, then starts the app with `npm start` and checks `/healthz`. The app binds to Render's `PORT` on `0.0.0.0`; there is no need to run `npm run setup` as part of deployment. In the Render dashboard, set **Start Command** to `npm start` (or clear any override to use `render.yaml`); do not run `npm test` as part of the start command, because the service won't listen for requests until tests finish.
 
 Set these values in the Render service's Environment settings:
 
@@ -159,7 +159,7 @@ For OIDC, configure a GCP workload identity pool/provider for Render, grant the 
 
 For key-based authentication, create a Google service-account key and put its full JSON in Render's `GOOGLE_SERVICE_ACCOUNT_JSON` secret variable. Enable the Google Calendar and Sheets APIs and share the target spreadsheet and calendar with the service account's `client_email`. Keep the key and Discord token in Render's secret settings, never in the repository. When OIDC variables are present, OIDC takes precedence over the key JSON; otherwise the key JSON is used.
 
-**Free-tier limitation:** Render's free web services spin down after inactivity and have ephemeral disks. The health endpoint satisfies web-service checks but does not keep a Discord Gateway connection alive; when the service sleeps, the bot disconnects until Render starts it again. A continuously available Discord bot needs an always-on host/plan. Do not rely on local files for persistent state; configure the Sheets service account and guild mapping above.
+**Free-tier limitation:** Render spins a free web service down after 15 minutes without inbound traffic; waking it can take about a minute. While it sleeps, the bot is disconnected from Discord and cannot receive slash commands. `/healthz` is an HTTP health check, not a way for the bot to wake itself or stay online. An HTTP visit to the service can trigger a wake, but commands may be unavailable until startup and Discord reconnection finish. To receive commands continuously without this interruption, use an always-on host/plan. Do not rely on local files for persistent state; configure the Sheets service account and guild mapping above.
 
 Run the app-wide and project test suites with:
 
