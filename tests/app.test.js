@@ -240,6 +240,7 @@ test('Google OAuth file paths use configurable environment values', () => {
 
 test('Google service-account credentials support noninteractive hosted setup', () => {
     const calendar = new GoogleCalendar({
+        RENDER: 'true',
         GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
             type: 'service_account',
             client_email: 'bot@example.iam.gserviceaccount.com',
@@ -253,6 +254,7 @@ test('Google service-account credentials support noninteractive hosted setup', (
 
 test('Render workload identity uses Google ADC before long-lived keys', () => {
     const calendar = new GoogleCalendar({
+        RENDER: 'true',
         GCP_WORKLOAD_IDENTITY_PROVIDER: 'projects/123/locations/global/workloadIdentityPools/pool/providers/render',
         GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
             type: 'service_account',
@@ -263,6 +265,21 @@ test('Render workload identity uses Google ADC before long-lived keys', () => {
 
     const authClient = calendar.loadAuthClient();
     assert.ok(authClient instanceof require('google-auth-library').GoogleAuth);
+});
+
+test('Render ignores local OAuth files when host identity configuration is missing', () => {
+    const calendar = new GoogleCalendar({
+        RENDER: 'true',
+        GOOGLE_CREDENTIALS_PATH: 'credentials.json',
+        GOOGLE_TOKEN_PATH: '.google-token.json'
+    });
+
+    assert.equal(calendar.isConfigured(), false);
+    assert.throws(
+        () => calendar.loadAuthClient(),
+        error => error.code === 'GOOGLE_HOSTED_AUTH_NOT_CONFIGURED' &&
+            /GOOGLE_SERVICE_ACCOUNT_JSON/.test(error.message)
+    );
 });
 
 test('Google invalid_grant errors explain how to restore hosted authorization', async () => {
@@ -1019,6 +1036,52 @@ test('configured guild interactions hydrate from Sheets and block when hydration
     } finally {
         sheetsStateMirror.isConfigured = originalIsConfigured;
         sheetsStateMirror.pullGuildState = originalPullGuildState;
+    }
+});
+
+test('Sheets hydration error falls back to a follow-up when Discord already acknowledged the interaction', async () => {
+    const originalIsConfigured = sheetsStateMirror.isConfigured;
+    const originalPullGuildState = sheetsStateMirror.pullGuildState;
+    const originalError = logger.error;
+    const originalWarn = logger.warn;
+    const calls = [];
+    sheetsStateMirror.isConfigured = () => true;
+    sheetsStateMirror.pullGuildState = async () => {
+        throw new Error('test Sheets outage');
+    };
+    logger.error = () => {};
+    logger.warn = (message, details) => calls.push({ type: 'warn', message, details });
+    const interaction = {
+        guildId: '123',
+        commandName: 'test',
+        user: { id: '456' },
+        options: { getSubcommand: () => null },
+        isAutocomplete: () => false,
+        isChatInputCommand: () => true,
+        isStringSelectMenu: () => false,
+        isButton: () => false,
+        deferred: false,
+        replied: false,
+        async reply() {
+            calls.push({ type: 'reply' });
+            const error = new Error('Interaction has already been acknowledged.');
+            error.code = 40060;
+            throw error;
+        },
+        async followUp(payload) {
+            calls.push({ type: 'followUp', payload });
+        }
+    };
+
+    try {
+        await require('../events/interactionCreate.discord-event').execute(interaction);
+        assert.deepEqual(calls.map(call => call.type), ['reply', 'warn', 'followUp']);
+        assert.match(calls[2].payload.content, /test Sheets outage/);
+    } finally {
+        sheetsStateMirror.isConfigured = originalIsConfigured;
+        sheetsStateMirror.pullGuildState = originalPullGuildState;
+        logger.error = originalError;
+        logger.warn = originalWarn;
     }
 });
 

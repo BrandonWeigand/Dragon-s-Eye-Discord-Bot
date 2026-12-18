@@ -31,6 +31,7 @@ class WouldYouRatherService {
         this.timers = new Map();
         this.messageUpdates = new Set();
         this.sweepTimer = null;
+        this.schedulerPausedForAuthFailure = false;
         this.client = null;
     }
 
@@ -556,6 +557,7 @@ class WouldYouRatherService {
     startScheduler(client) {
         if (this.client === client && this.sweepTimer) return;
         this.stopScheduler();
+        this.schedulerPausedForAuthFailure = false;
         this.client = client;
         for (const guildId of this.getGuildIds()) {
             try {
@@ -628,6 +630,7 @@ class WouldYouRatherService {
  * @returns {*|Promise<*>} Operation result.
  */
     async sweepExpiredPolls() {
+        if (this.schedulerPausedForAuthFailure) return;
         for (const guildId of this.getGuildIds()) {
             let polls;
             try {
@@ -639,8 +642,12 @@ class WouldYouRatherService {
                 continue;
             }
             for (const poll of polls) {
-                if (Date.parse(poll.expires_at) <= this.now()) await this.expirePoll(guildId, poll.poll_id);
-                else this.schedulePoll(guildId, poll);
+                if (Date.parse(poll.expires_at) <= this.now()) {
+                    await this.expirePoll(guildId, poll.poll_id);
+                    if (this.schedulerPausedForAuthFailure) return;
+                } else {
+                    this.schedulePoll(guildId, poll);
+                }
             }
             const unpublished = this.readGuild(guildId).polls.filter(poll =>
                 poll.status !== 'active' && !poll.results_message_synced && poll.channel_id && poll.message_id
@@ -660,10 +667,22 @@ class WouldYouRatherService {
  * @returns {*|Promise<*>} Operation result.
  */
     async expirePoll(guildId, pollId) {
+        if (this.schedulerPausedForAuthFailure) return;
         let result;
         try {
             result = await this.endPoll(guildId, 'SYSTEM_EXPIRY', pollId);
         } catch (error) {
+            if (['GOOGLE_OAUTH_INVALID_GRANT', 'GOOGLE_HOSTED_AUTH_NOT_CONFIGURED'].includes(error.code)) {
+                if (!this.schedulerPausedForAuthFailure) {
+                    this.schedulerPausedForAuthFailure = true;
+                    this.stopScheduler();
+                    require('../../../utils/logger').error(
+                        'Paused Would You Rather expiry scheduler because Google host authentication must be corrected',
+                        { guildId, pollId, error: error.message }
+                    );
+                }
+                return;
+            }
             if (error.message !== 'That poll is not active.') {
                 require('../../../utils/logger').error('Unable to expire Would You Rather poll', {
                     guildId, pollId, error: error.message

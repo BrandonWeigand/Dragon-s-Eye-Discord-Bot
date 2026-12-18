@@ -9,6 +9,29 @@ const { Events, MessageFlags } = require('discord.js');
 const logger = require('../utils/logger');
 const { hydrateInteractionState, runGuildInteraction } = require('../utils/google/guildState');
 
+async function respondToInteractionError(interaction, payload) {
+    if (interaction.deferred) {
+        await interaction.editReply(payload);
+        return;
+    }
+    if (interaction.replied) {
+        await interaction.followUp(payload);
+        return;
+    }
+
+    try {
+        await interaction.reply(payload);
+    } catch (error) {
+        if (error.code !== 40060) throw error;
+        logger.warn('Discord interaction was already acknowledged before the error reply', {
+            commandName: interaction.commandName,
+            customId: interaction.customId,
+            guildId: interaction.guildId
+        });
+        await interaction.followUp(payload);
+    }
+}
+
 /**
  * Implements executeInteraction.
  * @returns {*} Operation result.
@@ -31,9 +54,7 @@ async function executeInteraction(interaction) {
             await interaction.respond([]);
         } else {
             const payload = { content: error.message, flags: MessageFlags.Ephemeral };
-            if (interaction.deferred) await interaction.editReply(payload);
-            else if (interaction.replied) await interaction.followUp(payload);
-            else await interaction.reply(payload);
+            await respondToInteractionError(interaction, payload);
         }
         return;
     }
@@ -83,9 +104,7 @@ async function executeInteraction(interaction) {
                     ? `Google Sheets could not save this meetup change: ${error.message}`
                     : 'Could not update this meetup. Please try again.';
                 const payload = { content, flags: MessageFlags.Ephemeral };
-                if (interaction.deferred) await interaction.editReply(payload);
-                else if (interaction.replied) await interaction.followUp(payload);
-                else await interaction.reply(payload);
+                await respondToInteractionError(interaction, payload);
             }
         }
         return;
@@ -117,9 +136,7 @@ async function executeInteraction(interaction) {
                 ? error.message
                 : '⚠️ Command execution error!';
         const payload = { content, flags: MessageFlags.Ephemeral };
-        if (interaction.deferred) await interaction.editReply(payload);
-        else if (interaction.replied) await interaction.followUp(payload);
-        else await interaction.reply(payload);
+        await respondToInteractionError(interaction, payload);
     }
 }
 

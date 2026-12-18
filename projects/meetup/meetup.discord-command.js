@@ -767,7 +767,7 @@ async function executePost(interaction, config) {
     }
     if (!meetupStore.isConfigured()) {
         await interaction.reply({
-            content: 'Google Calendar is not configured. The bot administrator must finish the local Google Calendar setup.',
+            content: 'Google Calendar authentication is not configured. On Render, set GCP_WORKLOAD_IDENTITY_PROVIDER for managed identity or GOOGLE_SERVICE_ACCOUNT_JSON; for local development, run npm run setup:google.',
             flags: MessageFlags.Ephemeral
         });
         return;

@@ -46,20 +46,41 @@ locations and provider errors produce an actionable forecast message; dates
 outside the provider's window include the dates currently covered. Weather
 failures do not prevent a meetup from posting or RSVP updates.
 
-## Google Calendar setup
+## Local Google Calendar setup
 
-The existing local OAuth utility uses `credentials.json` and
+Local development can use `credentials.json` and
 `.google-token.json` in the application root:
 
 1. Add Google OAuth Desktop credentials as `credentials.json`.
 2. Run `npm run setup:google` and grant Calendar and Sheets access in the
-   browser. The authorized account must be able to edit the server's sheet.
+   browser. The authorized account must be able to access the source calendar
+   and edit the server's sheet.
 3. Run `/admin setup google_sheet_url:<share link>` and provide an editable
    Google Sheets share link for this server.
 4. Optionally set `GOOGLE_CALENDAR_ID` and `GOOGLE_CALENDAR_NAME` in `.env`.
 5. Share event calendars with the account authorized by the bot, with edit
    access. Meetup metadata is written to the source Calendar event.
-5. In Discord, run `/meetup admin setup`, then grant organizers access.
+6. In Discord, run `/meetup admin setup`, then grant organizers access.
+
+## Hosted setup
+
+Do not deploy local OAuth token files to Render. Configure one host identity in
+the Render service's Environment settings:
+
+- Render OIDC: set `GCP_WORKLOAD_IDENTITY_PROVIDER` and
+  `GCP_SERVICE_ACCOUNT_EMAIL`; Render supplies
+  `GOOGLE_APPLICATION_CREDENTIALS`.
+- Service-account key: set `GOOGLE_SERVICE_ACCOUNT_JSON` to the full JSON as a
+  secret environment variable.
+
+Share each source Calendar used in `/meetup` event links with that identity as
+**Writer**. The bot reads event details and writes RSVP metadata to those
+events. Share the server's Google Sheet with the same identity as **Editor**,
+and configure the host's `GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON` mapping. A
+local `.google-token.json` refresh token can be revoked or tied to a different
+OAuth client; `invalid_grant` requires replacing the hosted auth configuration,
+not retrying that token. Restart/redeploy after changing Render environment
+variables.
 
 Event URLs normally identify their own Calendar. The configured default
 Calendar ID is an optional fallback for supported event URLs that omit their

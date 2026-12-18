@@ -222,6 +222,26 @@ test('expiry sweep closes overdue persisted polls and scheduler can stop cleanly
     assert.equal(service.timers.size, 0);
 });
 
+test('expiry scheduler pauses after a permanent Google authentication failure', async t => {
+    const service = createService(t);
+    let attempts = 0;
+    service.endPoll = async () => {
+        attempts++;
+        const error = new Error('Google OAuth refresh token is no longer valid.');
+        error.code = 'GOOGLE_OAUTH_INVALID_GRANT';
+        throw error;
+    };
+    service.startScheduler({ channels: { fetch: async () => null } });
+
+    await service.expirePoll('10007', 'expired-poll');
+    await service.sweepExpiredPolls();
+
+    assert.equal(attempts, 1);
+    assert.equal(service.schedulerPausedForAuthFailure, true);
+    assert.equal(service.sweepTimer, null);
+    assert.equal(service.timers.size, 0);
+});
+
 test('admin setup and sync validate local storage without external service bindings', async t => {
     const service = createService(t);
     const setup = await service.setupGuild('10007', '90001', {

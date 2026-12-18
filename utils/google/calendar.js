@@ -57,6 +57,26 @@ class GoogleCalendar {
     }
 
     /**
+     * Indicates whether this process is running in Render.
+     * @returns {boolean} True when Render's runtime marker is enabled.
+     */
+    isRenderRuntime() {
+        return this.env.RENDER?.trim().toLowerCase() === 'true';
+    }
+
+    /**
+     * Checks for a host-managed Google identity.
+     * @returns {boolean} True when workload identity or service-account auth is configured.
+     */
+    hasHostedAuthConfiguration() {
+        return Boolean(
+            this.env.GCP_WORKLOAD_IDENTITY_PROVIDER?.trim() ||
+            this.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
+            this.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim()
+        );
+    }
+
+    /**
      * Decodes a Google Calendar event ID or source-calendar reference.
      * @param {string} encodedEvent - Base64url-encoded Google Calendar reference.
      * @returns {string} Decoded event reference.
@@ -105,21 +125,21 @@ class GoogleCalendar {
     }
 
     /**
-     * Checks whether OAuth desktop credentials and an authorized token exist.
-     * @returns {boolean} True when both required OAuth files are present.
+     * Checks whether host credentials or local OAuth files are configured.
+     * Render requires a host-managed identity and ignores local OAuth files.
+     * @returns {boolean} True when a supported credential source is configured.
      */
     isConfigured() {
+        if (this.isRenderRuntime()) return this.hasHostedAuthConfiguration();
         return Boolean(
-            this.env.GCP_WORKLOAD_IDENTITY_PROVIDER?.trim() ||
-            this.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
-            this.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim() ||
+            this.hasHostedAuthConfiguration() ||
             (fs.existsSync(this.credentialsPath) && fs.existsSync(this.tokenPath))
         );
     }
 
     /**
      * Loads and initializes the Google OAuth client.
-     * @returns {OAuth2Client} Configured OAuth client with persisted refresh credentials.
+     * @returns {GoogleAuth|JWT|OAuth2Client} Configured Google authentication client.
      * @throws {Error} If credentials or refresh tokens are missing or invalid.
      */
     loadAuthClient() {
@@ -156,6 +176,16 @@ class GoogleCalendar {
                 logger.debug('Google service-account client initialized');
             }
             return this.authClient;
+        }
+
+        if (this.isRenderRuntime()) {
+            const error = new Error(
+                'Google authentication on Render requires Render-managed workload identity ' +
+                '(GCP_WORKLOAD_IDENTITY_PROVIDER) or GOOGLE_SERVICE_ACCOUNT_JSON. Local ' +
+                'credentials.json and .google-token.json files are not used on Render.'
+            );
+            error.code = 'GOOGLE_HOSTED_AUTH_NOT_CONFIGURED';
+            throw error;
         }
 
         if (!this.isConfigured()) {
