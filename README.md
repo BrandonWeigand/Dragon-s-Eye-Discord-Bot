@@ -87,7 +87,9 @@ TMP_PATH=C:/temp
 | `TMP_PATH` | Base directory for logs and cache files |
 | `GOOGLE_CREDENTIALS_PATH` | Google OAuth Desktop credential JSON path. Relative paths resolve from the application root. |
 | `GOOGLE_TOKEN_PATH` | Google OAuth refresh-token JSON path. Relative paths resolve from the application root. |
-| `GOOGLE_SERVICE_ACCOUNT_JSON` | Full Google service-account JSON for noninteractive hosting; takes precedence over OAuth files. |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Render-managed GCP workload identity provider resource name; Render configures `GOOGLE_APPLICATION_CREDENTIALS` automatically. |
+| `GCP_SERVICE_ACCOUNT_EMAIL` | Optional service account for Render OIDC impersonation. |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | Full key-based service-account JSON. Use this on Render workspaces without managed OIDC. |
 | `GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON` | Optional JSON object mapping Discord guild IDs to spreadsheet IDs; useful on hosts with ephemeral storage. |
 | `GOOGLE_CALENDAR_ID` | Optional non-primary Google Calendar ID. |
 | `GOOGLE_CALENDAR_NAME` | Display name used when creating a dedicated Google Calendar. |
@@ -128,7 +130,7 @@ npm run setup:google
 
 Google setup reads `credentials.json` and writes authorized OAuth tokens to `.google-token.json` at the application root.
 
-For headless hosting, configure `GOOGLE_SERVICE_ACCOUNT_JSON` instead. `npm run setup:google` detects this configuration and skips browser authorization. Enable the Google Calendar API and Google Sheets API, then share each target spreadsheet and calendar with the service account's `client_email`. Set `GOOGLE_CALENDAR_ID` to the shared calendar's ID. A service account cannot access a user's private calendar unless it has been explicitly shared.
+For headless hosting, use Render-managed workload identity federation if your workspace supports it. Otherwise, set `GOOGLE_SERVICE_ACCOUNT_JSON` to the full service-account key JSON. `npm run setup:google` detects either configuration and skips browser authorization.
 
 Persistent state uses a separate Google spreadsheet for each configured Discord server. Run `/admin setup google_sheet_url:<share link>` in each server and share an editable Google Sheets URL; the bot extracts its spreadsheet ID, creates/validates the database tabs, and saves the server-to-sheet mapping locally. Each tab represents a table (for example `wyr_scenarios`, `wyr_polls`, and `wyr_votes`), with one row per record and guild/parent IDs on related rows. Audit payloads and other naturally nested values use JSON cells; whole project snapshots are not stored in a state blob. Once configured, Sheets is authoritative: startup and regular guild interactions hydrate the local JSON cache from the tables, and state changes are written to Sheets before the cache is updated. Reads use Sheets batch requests to reduce quota usage. Autocomplete uses the already-hydrated cache to meet Discord's response deadline; run `/admin data-sync direction:pull` after editing data directly in Sheets. If startup hydration hits a temporary Sheets error or quota limit, the bot still starts; interactions that require a fresh read fail closed and report the error. Before a sheet is configured, local JSON remains the store. Transient REST responses and Discord runtime caches are not mirrored.
 
@@ -145,11 +147,15 @@ The included [render.yaml](render.yaml) configures a free Node web service, `npm
 Set these values in the Render service's Environment settings:
 
 - `DISCORD_TOKEN`, `APP_ID`, and `SERVER_ID`
-- `GOOGLE_SERVICE_ACCOUNT_JSON` for Calendar/Sheets features (the full service-account JSON value)
+- For Google Calendar/Sheets, choose one authentication method:
+  - **Render Pro workspace or higher:** set `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_SERVICE_ACCOUNT_EMAIL`; follow [Render's GCP OIDC setup](https://render.com/docs/oidc#gcp-setup).
+  - **Without Render OIDC:** set `GOOGLE_SERVICE_ACCOUNT_JSON` to the full service-account JSON as a secret environment variable.
 - `GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON` with mappings such as `{"123456789012345678":"spreadsheet_id"}`. Configure this in Render rather than relying on `/admin setup` to save a local mapping, because Render's free filesystem is ephemeral.
 - `GOOGLE_CALENDAR_ID` if the bot uses a shared calendar
 
-Google and Discord require initial credentials and resource permissions to be provisioned once; the bot does not launch a browser or prompt for authorization at runtime. Keep service-account keys and bot tokens in Render's secret environment settings, not in the repository.
+For OIDC, configure a GCP workload identity pool/provider for Render, grant the Render principal `Workload Identity User` on the service account, and grant that service account access to the APIs and resources it needs. Share the target spreadsheet and calendar with the service account, then set the provider and service-account email in Render. Render sets `GOOGLE_APPLICATION_CREDENTIALS` itself; do not set that variable manually. The bot then uses rotating short-lived credentials without a downloaded key.
+
+For key-based authentication, create a Google service-account key and put its full JSON in Render's `GOOGLE_SERVICE_ACCOUNT_JSON` secret variable. Enable the Google Calendar and Sheets APIs and share the target spreadsheet and calendar with the service account's `client_email`. Keep the key and Discord token in Render's secret settings, never in the repository. When OIDC variables are present, OIDC takes precedence over the key JSON; otherwise the key JSON is used.
 
 **Free-tier limitation:** Render's free web services spin down after inactivity and have ephemeral disks. The health endpoint satisfies web-service checks but does not keep a Discord Gateway connection alive; when the service sleeps, the bot disconnects until Render starts it again. A continuously available Discord bot needs an always-on host/plan. Do not rely on local files for persistent state; configure the Sheets service account and guild mapping above.
 

@@ -247,7 +247,21 @@ test('Google service-account credentials support noninteractive hosted setup', (
     });
 
     assert.equal(calendar.isConfigured(), true);
-    assert.doesNotThrow(() => calendar.loadAuthClient());
+    assert.ok(calendar.loadAuthClient() instanceof require('google-auth-library').JWT);
+});
+
+test('Render workload identity uses Google ADC before long-lived keys', () => {
+    const calendar = new GoogleCalendar({
+        GCP_WORKLOAD_IDENTITY_PROVIDER: 'projects/123/locations/global/workloadIdentityPools/pool/providers/render',
+        GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+            type: 'service_account',
+            client_email: 'bot@example.iam.gserviceaccount.com',
+            private_key: 'test-private-key'
+        })
+    });
+
+    const authClient = calendar.loadAuthClient();
+    assert.ok(authClient instanceof require('google-auth-library').GoogleAuth);
 });
 
 test('Google invalid_grant errors explain how to restore hosted authorization', async () => {
@@ -261,8 +275,15 @@ test('Google invalid_grant errors explain how to restore hosted authorization', 
     await assert.rejects(
         calendar.getAccessToken(),
         error => error.code === 'GOOGLE_OAUTH_INVALID_GRANT' &&
-            /GOOGLE_SERVICE_ACCOUNT_JSON/.test(error.message)
+            /GCP_WORKLOAD_IDENTITY_PROVIDER/.test(error.message)
     );
+});
+
+test('Google ADC missing tokens fail with an explicit authorization error', async () => {
+    const calendar = new GoogleCalendar();
+    calendar.authClient = { async getAccessToken() { return null; } };
+
+    await assert.rejects(calendar.getAccessToken(), /Failed to retrieve access token/);
 });
 
 test('Google Sheets guild mappings can be loaded from host environment configuration', t => {

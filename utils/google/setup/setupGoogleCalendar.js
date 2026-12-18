@@ -31,6 +31,13 @@ class GoogleCalendarSetup {
      * @returns {Promise<void>}
      */
     async run() {
+        if (process.env.GCP_WORKLOAD_IDENTITY_PROVIDER?.trim() ||
+            process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) {
+            googleCalendar.loadAuthClient();
+            logger.info('Google workload identity is configured; interactive authorization is not required.');
+            return;
+        }
+
         if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim()) {
             googleCalendar.loadAuthClient();
             logger.info('Google service-account credentials are configured; interactive authorization is not required.');

@@ -6,7 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { JWT, OAuth2Client } = require('google-auth-library');
+const { GoogleAuth, JWT, OAuth2Client } = require('google-auth-library');
 const RestClient = require('../restManager');
 const logger = require('../logger');
 const { getGoogleAuthPaths } = require('./authPaths');
@@ -110,6 +110,8 @@ class GoogleCalendar {
      */
     isConfigured() {
         return Boolean(
+            this.env.GCP_WORKLOAD_IDENTITY_PROVIDER?.trim() ||
+            this.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
             this.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim() ||
             (fs.existsSync(this.credentialsPath) && fs.existsSync(this.tokenPath))
         );
@@ -121,6 +123,15 @@ class GoogleCalendar {
      * @throws {Error} If credentials or refresh tokens are missing or invalid.
      */
     loadAuthClient() {
+        if (this.env.GCP_WORKLOAD_IDENTITY_PROVIDER?.trim() ||
+            this.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) {
+            if (!this.authClient) {
+                this.authClient = new GoogleAuth({ scopes: googleScopes });
+                logger.debug('Google workload identity client initialized');
+            }
+            return this.authClient;
+        }
+
         const serviceAccountJson = this.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
         if (serviceAccountJson) {
             let credentials;
@@ -213,7 +224,9 @@ class GoogleCalendar {
     async getAccessToken() {
         try {
             const tokenResponse = await this.loadAuthClient().getAccessToken();
-            const accessToken = typeof tokenResponse === 'string' ? tokenResponse : tokenResponse.token;
+            const accessToken = typeof tokenResponse === 'string'
+                ? tokenResponse
+                : tokenResponse?.token;
             if (!accessToken) {
                 let message = 'Failed to retrieve access token from Google OAuth client.';
                 logger.error(message);
@@ -227,7 +240,8 @@ class GoogleCalendar {
                 const actionableError = new Error(
                     'Google rejected the saved OAuth refresh token (invalid_grant). It may be revoked, expired, ' +
                     'or issued for a different OAuth client. Re-authorize locally and replace the saved token; ' +
-                    'for Render, use GOOGLE_SERVICE_ACCOUNT_JSON instead to avoid refresh-token expiry.'
+                    'for Render, configure GCP_WORKLOAD_IDENTITY_PROVIDER for managed OIDC, or use ' +
+                    'GOOGLE_SERVICE_ACCOUNT_JSON as a key-based fallback.'
                 );
                 actionableError.code = 'GOOGLE_OAUTH_INVALID_GRANT';
                 actionableError.cause = error;
