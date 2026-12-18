@@ -82,26 +82,42 @@ class GoogleSheetsStateMirror {
  */
     readGuildSpreadsheetIds() {
         if (this.guildSpreadsheetIds !== undefined) return this.guildSpreadsheetIds;
+        let config;
         try {
-            const config = JSON.parse(fs.readFileSync(this.guildSpreadsheetConfigPath, 'utf8'));
+            config = JSON.parse(fs.readFileSync(this.guildSpreadsheetConfigPath, 'utf8'));
             if (!config || typeof config !== 'object' || Array.isArray(config)) {
                 throw new Error('Stored guild spreadsheet configuration must be an object.');
             }
-            for (const [guildId, spreadsheetId] of Object.entries(config)) {
-                if (!/^\d{1,24}$/.test(guildId) ||
-                    typeof spreadsheetId !== 'string' ||
-                    !/^[A-Za-z0-9_-]+$/.test(spreadsheetId)) {
-                    throw new Error('Stored guild spreadsheet configuration contains an invalid mapping.');
-                }
-            }
-            this.guildSpreadsheetIds = config;
         } catch (error) {
             if (error.code === 'ENOENT') {
-                this.guildSpreadsheetIds = {};
+                config = {};
             } else {
                 throw new Error(`Guild Google Sheets configuration could not be read: ${error.message}`);
             }
         }
+
+        const configuredMappings = this.env.GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON?.trim();
+        if (configuredMappings) {
+            let envMappings;
+            try {
+                envMappings = JSON.parse(configuredMappings);
+            } catch (error) {
+                throw new Error(`GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON is not valid JSON: ${error.message}`);
+            }
+            if (!envMappings || typeof envMappings !== 'object' || Array.isArray(envMappings)) {
+                throw new Error('GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON must be a guild-ID-to-spreadsheet-ID object.');
+            }
+            config = { ...config, ...envMappings };
+        }
+
+        for (const [guildId, spreadsheetId] of Object.entries(config)) {
+            if (!/^\d{1,24}$/.test(guildId) ||
+                typeof spreadsheetId !== 'string' ||
+                !/^[A-Za-z0-9_-]+$/.test(spreadsheetId)) {
+                throw new Error('Stored guild spreadsheet configuration contains an invalid mapping.');
+            }
+        }
+        this.guildSpreadsheetIds = config;
         return this.guildSpreadsheetIds;
     }
 

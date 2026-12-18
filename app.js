@@ -18,6 +18,7 @@ async function startApplication() {
     globalThis.CONFIG = require('dotenv').config();
     globalThis.LOGGER = require('./utils/logger');
     globalThis.CACHE_MANAGER = require('./utils/cacheManager');
+    globalThis.HEALTH_SERVER = await require('./utils/healthServer')();
 
     // Hydrate per-guild Google Sheets state before project interactions or startup services run.
     const sheetsStateMirror = require('./utils/google/sheets');
@@ -57,5 +58,6 @@ async function startApplication() {
 startApplication().catch((error) => {
     const logger = globalThis.LOGGER || (globalThis.LOGGER = require('./utils/logger'));
     logger.error('Bot startup failed', { error: error.stack || error.message });
+    globalThis.HEALTH_SERVER?.close();
     process.exitCode = 1;
 });

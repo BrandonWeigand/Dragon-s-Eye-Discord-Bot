@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: discordbot-v2
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: DEBUG_LVL
+        value: INFO

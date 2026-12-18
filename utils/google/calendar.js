@@ -6,7 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { OAuth2Client } = require('google-auth-library');
+const { JWT, OAuth2Client } = require('google-auth-library');
 const RestClient = require('../restManager');
 const logger = require('../logger');
 const { getGoogleAuthPaths } = require('./authPaths');
@@ -14,6 +14,10 @@ const { getGoogleAuthPaths } = require('./authPaths');
 const restClient = new RestClient();
 const calendarApiUrl = 'https://www.googleapis.com/calendar/v3';
 const defaultCalendarName = "Dragon's Eye Calendar";
+const googleScopes = [
+    'https://www.googleapis.com/auth/calendar',
+    'https://www.googleapis.com/auth/spreadsheets'
+];
 
 /**
  * Provides authenticated access to Google Calendar and parses event URLs.
@@ -105,7 +109,10 @@ class GoogleCalendar {
      * @returns {boolean} True when both required OAuth files are present.
      */
     isConfigured() {
-        return Boolean(fs.existsSync(this.credentialsPath) && fs.existsSync(this.tokenPath));
+        return Boolean(
+            this.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim() ||
+            (fs.existsSync(this.credentialsPath) && fs.existsSync(this.tokenPath))
+        );
     }
 
     /**
@@ -114,6 +121,32 @@ class GoogleCalendar {
      * @throws {Error} If credentials or refresh tokens are missing or invalid.
      */
     loadAuthClient() {
+        const serviceAccountJson = this.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+        if (serviceAccountJson) {
+            let credentials;
+            try {
+                credentials = JSON.parse(serviceAccountJson);
+            } catch (error) {
+                throw new Error(`GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON: ${error.message}`);
+            }
+            if (credentials.type !== 'service_account' ||
+                !credentials.client_email ||
+                !credentials.private_key) {
+                throw new Error(
+                    'GOOGLE_SERVICE_ACCOUNT_JSON must contain a service-account client_email and private_key.'
+                );
+            }
+            if (!this.authClient) {
+                this.authClient = new JWT({
+                    email: credentials.client_email,
+                    key: credentials.private_key,
+                    scopes: googleScopes
+                });
+                logger.debug('Google service-account client initialized');
+            }
+            return this.authClient;
+        }
+
         if (!this.isConfigured()) {
             logger.warn('Google Calendar OAuth files are not configured');
             throw new Error('Run `npm run setup:google` and set GOOGLE_CALENDAR_ID in .env before using meetups.');
@@ -188,6 +221,22 @@ class GoogleCalendar {
             }
             return accessToken;
         } catch (error) {
+            if (/invalid_grant/i.test(
+                String(error.response?.data?.error || error.message || '')
+            )) {
+                const actionableError = new Error(
+                    'Google rejected the saved OAuth refresh token (invalid_grant). It may be revoked, expired, ' +
+                    'or issued for a different OAuth client. Re-authorize locally and replace the saved token; ' +
+                    'for Render, use GOOGLE_SERVICE_ACCOUNT_JSON instead to avoid refresh-token expiry.'
+                );
+                actionableError.code = 'GOOGLE_OAUTH_INVALID_GRANT';
+                actionableError.cause = error;
+                logger.error('Google OAuth refresh token is no longer valid', {
+                    code: actionableError.code,
+                    error: error.message
+                });
+                throw actionableError;
+            }
             logger.error('Google OAuth access token request failed', { error: error.message });
             throw error;
         }
@@ -423,3 +472,4 @@ class GoogleCalendar {
 }
 
 module.exports = new GoogleCalendar();
+module.exports.GoogleCalendar = GoogleCalendar;

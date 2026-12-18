@@ -17,6 +17,8 @@ const sheetsStateMirror = require('../utils/google/sheets');
 const logger = require('../utils/logger');
 const { hydrateInteractionState, runGuildInteraction } = require('../utils/google/guildState');
 const { getGoogleAuthPaths } = require('../utils/google/authPaths');
+const GoogleCalendar = require('../utils/google/calendar').GoogleCalendar;
+const startHealthServer = require('../utils/healthServer');
 
 /**
  * Implements findProjectCommands.
@@ -233,6 +235,66 @@ test('Google OAuth file paths use configurable environment values', () => {
         configured.tokenPath,
         path.resolve(__dirname, '../secrets/google-token.json')
     );
+});
+
+test('Google service-account credentials support noninteractive hosted setup', () => {
+    const calendar = new GoogleCalendar({
+        GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+            type: 'service_account',
+            client_email: 'bot@example.iam.gserviceaccount.com',
+            private_key: 'test-private-key'
+        })
+    });
+
+    assert.equal(calendar.isConfigured(), true);
+    assert.doesNotThrow(() => calendar.loadAuthClient());
+});
+
+test('Google invalid_grant errors explain how to restore hosted authorization', async () => {
+    const calendar = new GoogleCalendar();
+    calendar.authClient = {
+        async getAccessToken() {
+            throw new Error('[{"error":"invalid_grant"}]');
+        }
+    };
+
+    await assert.rejects(
+        calendar.getAccessToken(),
+        error => error.code === 'GOOGLE_OAUTH_INVALID_GRANT' &&
+            /GOOGLE_SERVICE_ACCOUNT_JSON/.test(error.message)
+    );
+});
+
+test('Google Sheets guild mappings can be loaded from host environment configuration', t => {
+    const configDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'sheets-env-config-test-'));
+    t.after(() => fs.rmSync(configDirectory, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(configDirectory, 'guild-spreadsheets.json'), JSON.stringify({
+        '123': 'file-sheet'
+    }));
+
+    const mirror = new GoogleSheetsStateMirror({
+        env: {
+            GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON: JSON.stringify({
+                '123': 'env-sheet',
+                '456': 'another-sheet'
+            })
+        },
+        spreadsheetConfigPath: path.join(configDirectory, 'spreadsheet.json')
+    });
+
+    assert.deepEqual(mirror.readGuildSpreadsheetIds(), {
+        '123': 'env-sheet',
+        '456': 'another-sheet'
+    });
+});
+
+test('Render health endpoint responds over HTTP', async t => {
+    const server = await startHealthServer({ port: 0, host: '127.0.0.1' });
+    t.after(() => new Promise(resolve => server.close(resolve)));
+
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/healthz`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: 'ok' });
 });
 
 test('logger keeps Discord API errors readable and redacts interaction tokens', () => {

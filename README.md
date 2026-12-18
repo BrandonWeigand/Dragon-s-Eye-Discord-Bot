@@ -87,6 +87,8 @@ TMP_PATH=C:/temp
 | `TMP_PATH` | Base directory for logs and cache files |
 | `GOOGLE_CREDENTIALS_PATH` | Google OAuth Desktop credential JSON path. Relative paths resolve from the application root. |
 | `GOOGLE_TOKEN_PATH` | Google OAuth refresh-token JSON path. Relative paths resolve from the application root. |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | Full Google service-account JSON for noninteractive hosting; takes precedence over OAuth files. |
+| `GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON` | Optional JSON object mapping Discord guild IDs to spreadsheet IDs; useful on hosts with ephemeral storage. |
 | `GOOGLE_CALENDAR_ID` | Optional non-primary Google Calendar ID. |
 | `GOOGLE_CALENDAR_NAME` | Display name used when creating a dedicated Google Calendar. |
 
@@ -126,13 +128,30 @@ npm run setup:google
 
 Google setup reads `credentials.json` and writes authorized OAuth tokens to `.google-token.json` at the application root.
 
+For headless hosting, configure `GOOGLE_SERVICE_ACCOUNT_JSON` instead. `npm run setup:google` detects this configuration and skips browser authorization. Enable the Google Calendar API and Google Sheets API, then share each target spreadsheet and calendar with the service account's `client_email`. Set `GOOGLE_CALENDAR_ID` to the shared calendar's ID. A service account cannot access a user's private calendar unless it has been explicitly shared.
+
 Persistent state uses a separate Google spreadsheet for each configured Discord server. Run `/admin setup google_sheet_url:<share link>` in each server and share an editable Google Sheets URL; the bot extracts its spreadsheet ID, creates/validates the database tabs, and saves the server-to-sheet mapping locally. Each tab represents a table (for example `wyr_scenarios`, `wyr_polls`, and `wyr_votes`), with one row per record and guild/parent IDs on related rows. Audit payloads and other naturally nested values use JSON cells; whole project snapshots are not stored in a state blob. Once configured, Sheets is authoritative: startup and regular guild interactions hydrate the local JSON cache from the tables, and state changes are written to Sheets before the cache is updated. Reads use Sheets batch requests to reduce quota usage. Autocomplete uses the already-hydrated cache to meet Discord's response deadline; run `/admin data-sync direction:pull` after editing data directly in Sheets. If startup hydration hits a temporary Sheets error or quota limit, the bot still starts; interactions that require a fresh read fail closed and report the error. Before a sheet is configured, local JSON remains the store. Transient REST responses and Discord runtime caches are not mirrored.
 
 Use `/admin data-sync direction:push` to explicitly replace the table data with current local state, or `direction:pull` to rebuild local files from the tables. Existing legacy `BotState` tabs are left untouched and are not read by pull. Push is intended for initial migration or an explicit local-to-Sheets overwrite.
 
 If setup encounters incompatible headers or duplicate `_backup` table tabs, it merges their keyed records into the current table and removes the redundant tabs after the write succeeds. Existing values take precedence for duplicate keys, while missing values and legacy extra columns are retained. Tabs missing required guild/key columns are left untouched and setup fails with a diagnostic rather than discarding their data.
 
-Run `npm run setup:google` and grant the Sheets scope; the authorized Google account must be able to edit an existing spreadsheet. The Sheets API must also be enabled in the Google Cloud project used by the OAuth credentials. A 403 response includes Google's error detail and setup checks. Configured guild operations fail closed when Sheets is unavailable.
+For local OAuth, run `npm run setup:google` and grant the Sheets scope; the authorized Google account must be able to edit an existing spreadsheet. The Sheets API must also be enabled in the Google Cloud project used by the OAuth credentials. A revoked or expired OAuth refresh token produces `invalid_grant`; re-authorize locally and replace the saved token, or use a service account on Render. A 403 response includes Google's error detail and setup checks. Configured guild operations fail closed when Sheets is unavailable.
+
+## Deploying to Render
+
+The included [render.yaml](render.yaml) configures a free Node web service, `npm ci`, `npm start`, and the `/healthz` health check. The app binds to Render's `PORT` on `0.0.0.0`; there is no need to run `npm run setup` as part of deployment.
+
+Set these values in the Render service's Environment settings:
+
+- `DISCORD_TOKEN`, `APP_ID`, and `SERVER_ID`
+- `GOOGLE_SERVICE_ACCOUNT_JSON` for Calendar/Sheets features (the full service-account JSON value)
+- `GOOGLE_SHEETS_GUILD_SPREADSHEETS_JSON` with mappings such as `{"123456789012345678":"spreadsheet_id"}`. Configure this in Render rather than relying on `/admin setup` to save a local mapping, because Render's free filesystem is ephemeral.
+- `GOOGLE_CALENDAR_ID` if the bot uses a shared calendar
+
+Google and Discord require initial credentials and resource permissions to be provisioned once; the bot does not launch a browser or prompt for authorization at runtime. Keep service-account keys and bot tokens in Render's secret environment settings, not in the repository.
+
+**Free-tier limitation:** Render's free web services spin down after inactivity and have ephemeral disks. The health endpoint satisfies web-service checks but does not keep a Discord Gateway connection alive; when the service sleeps, the bot disconnects until Render starts it again. A continuously available Discord bot needs an always-on host/plan. Do not rely on local files for persistent state; configure the Sheets service account and guild mapping above.
 
 Run the app-wide and project test suites with:
 

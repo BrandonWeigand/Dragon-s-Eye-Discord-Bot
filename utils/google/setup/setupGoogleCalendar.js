@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { authenticate } = require('@google-cloud/local-auth');
 const { getGoogleAuthPaths } = require('../authPaths');
+const googleCalendar = require('../calendar');
 
 const authPaths = getGoogleAuthPaths(process.env);
 const credentialsPath = authPaths.credentialsPath;
@@ -30,6 +31,12 @@ class GoogleCalendarSetup {
      * @returns {Promise<void>}
      */
     async run() {
+        if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim()) {
+            googleCalendar.loadAuthClient();
+            logger.info('Google service-account credentials are configured; interactive authorization is not required.');
+            return;
+        }
+
         if (!fs.existsSync(credentialsPath)) {
             const error = new Error(`Google OAuth credentials file was not found at ${credentialsPath}. Download the Desktop app JSON or set GOOGLE_CREDENTIALS_PATH.`);
             logger.error('Google Calendar setup is missing OAuth credentials', { error: error.message });
