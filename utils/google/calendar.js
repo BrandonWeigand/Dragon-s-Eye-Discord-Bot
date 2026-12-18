@@ -1,0 +1,422 @@
+/**
+ * @file utils/google/calendar.js
+ * @summary Google integration utility for OAuth, Maps, Calendar, or Sheets features.
+ * @description Maintained source file in the DiscordBot v2 CommonJS application.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { OAuth2Client } = require('google-auth-library');
+const RestClient = require('../restManager');
+const logger = require('../logger');
+
+const restClient = new RestClient();
+const calendarApiUrl = 'https://www.googleapis.com/calendar/v3';
+const credentialsPath = path.join(__dirname, '../../credentials.json');
+const tokenPath = path.join(__dirname, '../../.google-token.json');
+const defaultCalendarName = "Dragon's Eye Calendar";
+
+/**
+ * Provides authenticated access to Google Calendar and parses event URLs.
+ * OAuth credentials are loaded from application-root desktop credentials.
+ */
+class GoogleCalendar {
+    /**
+     * Creates a Google Calendar client.
+     * @param {NodeJS.ProcessEnv|object} env - Environment values used for calendar configuration.
+     */
+    constructor(env = process.env) {
+        this.env = env;
+        this.authClient = null;
+        this._calendarId = null;
+        this.calendarPromise = null;
+    }
+
+    /**
+     * Returns the configured or resolved source calendar ID.
+     * @returns {string|null} Google Calendar ID, or null until one is resolved.
+     */
+    get calendarId() {
+        const configuredId = this.env.GOOGLE_CALENDAR_ID;
+        if (configuredId && configuredId.toLowerCase() !== 'primary') return configuredId;
+        return this._calendarId;
+    }
+
+    /**
+     * Returns the display name for a bot-managed calendar.
+     * @returns {string} Configured calendar name or the application default.
+     */
+    get calendarName() {
+        return this.env.GOOGLE_CALENDAR_NAME || defaultCalendarName;
+    }
+
+    /**
+     * Decodes a Google Calendar event ID or source-calendar reference.
+     * @param {string} encodedEvent - Base64url-encoded Google Calendar reference.
+     * @returns {string} Decoded event reference.
+     */
+    decodeEventReference(encodedEvent) {
+        const normalized = encodedEvent.replace(/-/g, '+').replace(/_/g, '/');
+        const padding = '='.repeat((4 - normalized.length % 4) % 4);
+        return Buffer.from(normalized + padding, 'base64').toString('utf8');
+    }
+
+    /**
+     * Parses an event URL copied from Google Calendar.
+     * @param {string} value - Google Calendar event URL.
+     * @returns {{eventId: string, calendarId: string, url: string}} Parsed event reference.
+     * @throws {Error} If the URL is malformed or does not identify both event and calendar.
+     */
+    parseEventReference(value) {
+        let url;
+        try {
+            url = new URL(value);
+        } catch {
+            throw new Error('Enter a valid Google Calendar event URL.');
+        }
+
+        if (url.protocol !== 'https:' || url.hostname !== 'calendar.google.com' ||
+            !url.pathname.includes('/event')) {
+            throw new Error('Use an event link copied from Google Calendar, not a calendar homepage or an Add-to-Calendar template URL without an event ID.');
+        }
+
+        const encodedEvent = url.searchParams.get('tmeid') || url.searchParams.get('eid');
+        if (!encodedEvent) {
+            throw new Error('This Google Calendar URL does not include an event ID. Use the event’s published or share link.');
+        }
+
+        const decoded = this.decodeEventReference(encodedEvent);
+        const separator = decoded.indexOf(' ');
+        const eventId = separator < 0 ? decoded : decoded.slice(0, separator);
+        const embeddedCalendarId = separator < 0 ? '' : decoded.slice(separator + 1);
+        const calendarId = url.searchParams.get('tmsrc') || embeddedCalendarId;
+
+        if (!eventId || !calendarId) {
+            throw new Error('This Google Calendar link is missing its event or source calendar ID. Copy the event link again from Google Calendar.');
+        }
+
+        return { eventId, calendarId, url: url.toString() };
+    }
+
+    /**
+     * Checks whether OAuth desktop credentials and an authorized token exist.
+     * @returns {boolean} True when both required OAuth files are present.
+     */
+    isConfigured() {
+        return Boolean(fs.existsSync(credentialsPath) && fs.existsSync(tokenPath));
+    }
+
+    /**
+     * Loads and initializes the Google OAuth client.
+     * @returns {OAuth2Client} Configured OAuth client with persisted refresh credentials.
+     * @throws {Error} If credentials or refresh tokens are missing or invalid.
+     */
+    loadAuthClient() {
+        if (!this.isConfigured()) {
+            logger.warn('Google Calendar OAuth files are not configured');
+            throw new Error('Run `npm run setup:google` and set GOOGLE_CALENDAR_ID in .env before using meetups.');
+        }
+        if (this.authClient) return this.authClient;
+
+        let credentials;
+        try {
+            credentials = JSON.parse(fs.readFileSync(credentialsPath, 'utf8'));
+        } catch (error) {
+            logger.error('Unable to read Google OAuth credentials', { error: error.message });
+            throw error;
+        }
+        const clientCredentials = credentials.installed || credentials.web;
+        let message = '';
+        if (!clientCredentials?.client_id || !clientCredentials.client_secret) {
+            message = 'credentials.json does not contain a valid Google OAuth desktop client.';
+            logger.error(message);
+            throw new Error(message);
+        }
+        let tokens;
+        try {
+            tokens = JSON.parse(fs.readFileSync(tokenPath, 'utf8'));
+        } catch (error) {
+            logger.error('Unable to read Google OAuth token file', { error: error.message });
+            throw error;
+        }
+        if (!tokens.refresh_token) {
+            message = 'Google token file has no refresh token. Run `npm run setup:google` again and grant offline access.';
+            logger.error(message);
+            throw new Error(message);
+        }
+
+        const redirectUri = clientCredentials.redirect_uris?.[0];
+        this.authClient = new OAuth2Client(
+            clientCredentials.client_id,
+            clientCredentials.client_secret,
+            redirectUri
+        );
+        this.authClient.setCredentials(tokens);
+        this.authClient.on('tokens', refreshedTokens => {
+            try {
+                const currentTokens = JSON.parse(fs.readFileSync(tokenPath, 'utf8'));
+                fs.writeFileSync(tokenPath, JSON.stringify({ ...currentTokens, ...refreshedTokens }, null, 2), {
+                    encoding: 'utf8',
+                    mode: 0o600
+                });
+            } catch (error) {
+                logger.error('Unable to persist refreshed Google OAuth tokens', { error: error.message });
+                throw error;
+            }
+            logger.debug('Google OAuth access token refreshed', { refreshTokenRotated: Boolean(refreshedTokens.refresh_token) });
+        });
+        logger.debug('Google Calendar OAuth client initialized');
+        return this.authClient;
+    }
+
+    /**
+     * Retrieves a current OAuth access token.
+     * @returns {Promise<string>} Google OAuth access token.
+     * @throws {Error} If authorization or token retrieval fails.
+     */
+    async getAccessToken() {
+        try {
+            const tokenResponse = await this.loadAuthClient().getAccessToken();
+            const accessToken = typeof tokenResponse === 'string' ? tokenResponse : tokenResponse.token;
+            if (!accessToken) {
+                let message = 'Failed to retrieve access token from Google OAuth client.';
+                logger.error(message);
+                throw new Error(message);
+            }
+            return accessToken;
+        } catch (error) {
+            logger.error('Google OAuth access token request failed', { error: error.message });
+            throw error;
+        }
+    }
+
+    /**
+     * Executes an authenticated Google Calendar API request.
+     * @param {string} path - Calendar API path beginning with `/`.
+     * @param {object} options - REST request options such as method, headers, or body.
+     * @returns {Promise<any>} Parsed Google Calendar API response.
+     * @throws {Error} If OAuth, transport, or API validation fails.
+     */
+    async request(path, options = {}) {
+        const accessToken = await this.getAccessToken();
+        const method = (options.method || 'GET').toUpperCase();
+        const safePath = path.split('?')[0];
+        const startedAt = Date.now();
+        logger.debug('Google Calendar API request', { method, path: safePath });
+        try {
+            const response = await restClient.request(`${calendarApiUrl}${path}`, {
+                ...options,
+                ttlMs: 0,
+                headers: {
+                    Accept: 'application/json',
+                    Authorization: `Bearer ${accessToken}`,
+                    ...(options.headers || {})
+                }
+            });
+            logger.debug('Google Calendar API request completed', {
+                method,
+                path: safePath,
+                eventStatus: response.status,
+                elapsedMs: Date.now() - startedAt
+            });
+            return response;
+        } catch (error) {
+            logger.error('Google Calendar API request failed', {
+                method,
+                path: safePath,
+                status: error.status,
+                elapsedMs: Date.now() - startedAt,
+                error: error.message
+            });
+            throw error;
+        }
+    }
+
+    /**
+     * Resolves the configured calendar or creates and caches a dedicated calendar.
+     * @returns {Promise<string>} Google Calendar ID.
+     * @throws {Error} If calendar discovery or creation fails.
+     */
+    async ensureCalendar() {
+        if (this.calendarId) {
+            logger.debug('Using configured Google Calendar', { calendarId: this.calendarId });
+            return this.calendarId;
+        }
+        if (!this.calendarPromise) {
+            logger.info('Resolving dedicated Google Calendar', { calendarName: this.calendarName });
+            this.calendarPromise = this.findOrCreateCalendar().catch(error => {
+                this.calendarPromise = null;
+                throw error;
+            });
+        }
+        this._calendarId = await this.calendarPromise;
+        return this._calendarId;
+    }
+
+    /**
+     * Finds a writable calendar with the configured name or creates it.
+     * @returns {Promise<string>} Google Calendar ID.
+     * @throws {Error} If calendar discovery or creation fails.
+     */
+    async findOrCreateCalendar() {
+        let pageToken;
+        let pagesRead = 0;
+        do {
+            const query = new URLSearchParams({ maxResults: '250' });
+            if (pageToken) query.set('pageToken', pageToken);
+            const page = await this.request(`/users/me/calendarList?${query}`);
+            pagesRead++;
+            const match = (page.items || []).find(calendar =>
+                calendar.summary === this.calendarName &&
+                ['owner', 'writer'].includes(calendar.accessRole)
+            );
+            if (match) {
+                logger.info('Dedicated Google Calendar found', { calendarId: match.id, pagesRead });
+                return match.id;
+            }
+            pageToken = page.nextPageToken;
+        } while (pageToken);
+
+        const created = await this.request('/calendars', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ summary: this.calendarName })
+        });
+        if (!created.id) {
+            const error = new Error('Google Calendar did not return an ID for the new meetup calendar.');
+            logger.error(error.message, { calendarName: this.calendarName });
+            throw error;
+        }
+        logger.info('Dedicated Google Calendar created', { calendarId: created.id, calendarName: this.calendarName });
+        return created.id;
+    }
+
+    /**
+     * Creates a Calendar event.
+     * @param {object} event - Google Calendar event resource.
+     * @returns {Promise<object>} Created event resource.
+     */
+    async createEvent(event) {
+        const calendarId = encodeURIComponent(await this.ensureCalendar());
+        return this.request(`/calendars/${calendarId}/events?sendUpdates=none`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(event)
+        });
+    }
+
+    /**
+     * Retrieves a Calendar event.
+     * @param {string} eventId - Encoded or raw event resource ID.
+     * @param {string} [sourceCalendarId] - Source calendar ID; defaults to the resolved calendar.
+     * @returns {Promise<object|undefined>} Event resource, or undefined for a 404 response.
+     */
+    async getEvent(eventId, sourceCalendarId) {
+        const calendarId = encodeURIComponent(sourceCalendarId || await this.ensureCalendar());
+        try {
+            return await this.request(`/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`);
+        } catch (error) {
+            if (error.status === 404) {
+                logger.warn('Google Calendar event not found', { eventId, calendarId: sourceCalendarId || this.calendarId });
+                return undefined;
+            }
+            throw error;
+        }
+    }
+
+    /**
+     * Patches a Calendar event.
+     * @param {string} eventId - Event resource ID.
+     * @param {object} patch - Partial Google Calendar event resource.
+     * @param {string} [etag] - Optional ETag used for an optimistic update.
+     * @param {string} [sourceCalendarId] - Source calendar ID; defaults to the resolved calendar.
+     * @returns {Promise<object>} Updated event resource.
+     */
+    async patchEvent(eventId, patch, etag, sourceCalendarId) {
+        const calendarId = encodeURIComponent(sourceCalendarId || await this.ensureCalendar());
+        return this.request(`/calendars/${calendarId}/events/${encodeURIComponent(eventId)}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(etag ? { 'If-Match': etag } : {})
+            },
+            body: JSON.stringify(patch)
+        });
+    }
+
+    /**
+     * Lists every accessible Google Calendar.
+     * @returns {Promise<object[]>} Calendar list resources.
+     */
+    async listCalendars() {
+        const calendars = [];
+        let pageToken;
+        do {
+            const query = new URLSearchParams({ maxResults: '250' });
+            if (pageToken) query.set('pageToken', pageToken);
+            const page = await this.request(`/users/me/calendarList?${query}`);
+            calendars.push(...(page.items || []));
+            pageToken = page.nextPageToken;
+        } while (pageToken);
+        return calendars;
+    }
+
+    /**
+     * Lists Calendar events, following API pagination.
+     * @param {object} options - Event-list filters.
+     * @param {string} [options.calendarId] - Calendar ID; defaults to the resolved calendar.
+     * @param {string} [options.privateExtendedProperty] - Private extended-property search filter.
+     * @param {boolean} [options.showDeleted=true] - Whether deleted events are included.
+     * @returns {Promise<object[]>} Matching event resources.
+     */
+    async listEvents({ calendarId, privateExtendedProperty, showDeleted = true } = {}) {
+        const resolvedCalendarId = encodeURIComponent(calendarId || await this.ensureCalendar());
+        const events = [];
+        let pageToken;
+        do {
+            const query = new URLSearchParams({
+                maxResults: '250',
+                showDeleted: String(showDeleted)
+            });
+            if (privateExtendedProperty) {
+                query.set('privateExtendedProperty', privateExtendedProperty);
+            }
+            if (pageToken) query.set('pageToken', pageToken);
+            const page = await this.request(`/calendars/${resolvedCalendarId}/events?${query}`);
+            events.push(...(page.items || []));
+            pageToken = page.nextPageToken;
+        } while (pageToken);
+        return events;
+    }
+
+    /**
+     * Lists recurring event instances within an optional time window.
+     * @param {string} eventId - Recurring event resource ID.
+     * @param {string} calendarId - Source calendar ID.
+     * @param {object} options - Instance-list filters.
+     * @param {string} [options.timeMin] - Inclusive RFC3339 minimum start time.
+     * @param {string} [options.timeMax] - Exclusive RFC3339 maximum start time.
+     * @param {number} [options.maxResults=25] - Maximum number of instances to return.
+     * @returns {Promise<object[]>} Ordered recurring event instances.
+     */
+    async listEventInstances(eventId, calendarId, { timeMin, timeMax, maxResults = 25 } = {}) {
+        const encodedCalendarId = encodeURIComponent(calendarId);
+        const encodedEventId = encodeURIComponent(eventId);
+        const events = [];
+        let pageToken;
+        do {
+            const query = new URLSearchParams({ maxResults: String(maxResults), orderBy: 'startTime' });
+            if (timeMin) query.set('timeMin', timeMin);
+            if (timeMax) query.set('timeMax', timeMax);
+            if (pageToken) query.set('pageToken', pageToken);
+            const page = await this.request(`/calendars/${encodedCalendarId}/events/${encodedEventId}/instances?${query}`);
+            events.push(...(page.items || []));
+            pageToken = page.nextPageToken;
+        } while (pageToken && events.length < maxResults);
+        logger.info('Google Calendar recurring instances loaded', { eventId, calendarId, count: events.length, maxResults });
+        return events.slice(0, maxResults);
+    }
+
+}
+
+module.exports = new GoogleCalendar();

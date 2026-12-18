@@ -1,0 +1,31 @@
+# Alowlist
+*
+!LICENSE
+!README.md
+!.gitignore
+!app.js
+!setup.js
+!test.js
+!renovate.json
+!/deploy-commands.js
+!package.json
+!package-lock.json
+!renovate.json
+!/commands
+!/commands/**
+!/events
+!/events/**
+!/projects
+!/projects/**
+!/tests
+!/tests/**
+!/utils
+!/utils/**
+
+#ignore these no matter what
+node_modules
+.env
+config.json
+!.env.example
+credentials.json
+.google-token.json

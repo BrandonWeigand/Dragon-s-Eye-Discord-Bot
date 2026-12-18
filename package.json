@@ -1,0 +1,20 @@
+{
+  "name": "discordbot.v2",
+  "version": "0.0.2",
+  "description": "DiscordBot - a modular discord.js slash-command bot with project features and Google Sheets persistence",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Brandon Weigand",
+  "type": "commonjs",
+  "main": "app.js",
+  "scripts": {
+    "test": "node test.js",
+    "setup": "node setup.js",
+    "setup:google": "node utils/google/setup/setupGoogleCalendar.js"
+  },
+  "dependencies": {
+    "@google-cloud/local-auth": "^3.0.1",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "google-auth-library": "^11.3.4"
+  }
+}
