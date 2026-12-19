@@ -189,6 +189,12 @@ class GoogleCalendar {
         return 'not_configured';
     }
 
+    getAuthIdentity(guildId = null) {
+        const source = this.getAuthSource(guildId);
+        const email = source === 'service_account' ? this.loadAuthClient(guildId).email : null;
+        return { source, email };
+    }
+
     getGoogleErrorDetails(error) {
         const responseData = error.response?.data;
         return {

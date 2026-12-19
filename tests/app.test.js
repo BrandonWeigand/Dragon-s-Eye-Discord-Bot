@@ -399,6 +399,44 @@ test('Google Calendar loads distinct OAuth tokens for different Discord servers'
     assert.equal(calendar.isConfiguredForGuild('123'), true);
 });
 
+test('browser authorization switches only the connected server from service account to OAuth', async t => {
+    const tokenDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'google-identity-priority-'));
+    t.after(() => fs.rmSync(tokenDirectory, { recursive: true, force: true }));
+    const env = {
+        RENDER: 'true',
+        GOOGLE_GUILD_TOKEN_DIR: tokenDirectory,
+        GOOGLE_OAUTH_CLIENT_ID: 'web-client-id',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'web-client-secret',
+        GOOGLE_OAUTH_REDIRECT_URI: 'https://bot.example.test/google/oauth/callback',
+        GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+            type: 'service_account',
+            client_email: 'bot@example.iam.gserviceaccount.com',
+            private_key: 'test-private-key'
+        })
+    };
+    const calendar = new GoogleCalendar(env);
+    assert.deepEqual(calendar.getAuthIdentity('123'), {
+        source: 'service_account',
+        email: 'bot@example.iam.gserviceaccount.com'
+    });
+
+    const oauth = new GoogleOAuth({
+        env,
+        clientFactory: () => ({
+            generateAuthUrl: ({ state }) => `https://accounts.google.com/auth?state=${state}`,
+            getToken: async () => ({ tokens: { refresh_token: 'guild-refresh-token' } })
+        }),
+        afterAuthorized: async () => {}
+    });
+    const authorizationUrl = new URL(oauth.createAuthorizationUrl('123', '456'));
+    const state = authorizationUrl.searchParams.get('state');
+    const result = await oauth.handleCallback(`${env.GOOGLE_OAUTH_REDIRECT_URI}?code=test-code&state=${encodeURIComponent(state)}`);
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(calendar.getAuthIdentity('123'), { source: 'guild_oauth', email: null });
+    assert.equal(calendar.loadAuthClient('123').credentials.refresh_token, 'guild-refresh-token');
+    assert.equal(calendar.getAuthIdentity('456').source, 'service_account');
+});
+
 test('Google service-account credentials support noninteractive hosted setup', () => {
     const calendar = new GoogleCalendar({
         RENDER: 'true',
@@ -1254,6 +1292,32 @@ test('configured guild interactions hydrate from Sheets and block when hydration
             hydrateInteractionState(failingInteraction),
             error => error.code === 'SHEETS_STATE_UNAVAILABLE' && /test Sheets outage/.test(error.message)
         );
+    } finally {
+        sheetsStateMirror.isConfigured = originalIsConfigured;
+        sheetsStateMirror.pullGuildState = originalPullGuildState;
+    }
+});
+
+test('Google auth recovery commands remain usable when Sheets hydration fails', async () => {
+    const originalIsConfigured = sheetsStateMirror.isConfigured;
+    const originalPullGuildState = sheetsStateMirror.pullGuildState;
+    let pulls = 0;
+    sheetsStateMirror.isConfigured = () => true;
+    sheetsStateMirror.pullGuildState = async () => {
+        pulls++;
+        throw new Error('test Sheets outage');
+    };
+    const interaction = subcommand => ({
+        guildId: '123',
+        commandName: 'admin',
+        options: { getSubcommand: () => subcommand },
+        isChatInputCommand: () => true
+    });
+    try {
+        await hydrateInteractionState(interaction('google-auth'));
+        assert.equal(pulls, 0);
+        await assert.rejects(hydrateInteractionState(interaction('setup')), { code: 'SHEETS_STATE_UNAVAILABLE' });
+        assert.equal(pulls, 1);
     } finally {
         sheetsStateMirror.isConfigured = originalIsConfigured;
         sheetsStateMirror.pullGuildState = originalPullGuildState;

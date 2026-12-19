@@ -297,6 +297,14 @@ function buildEmbed(meetup) {
  * Keeps reusable Meetup command helpers grouped behind a class instance.
  */
 class MeetupCommandHelpers {
+    calendarNotFoundMessage(guildId) {
+        const identity = googleCalendar.getAuthIdentity(guildId);
+        const advice = identity.source === 'service_account'
+            ? `The active identity is the host service account \`${identity.email}\`. Share the source Calendar with it using "Make changes to events", or ask the server owner to run \`/admin google-auth action:connect\` and sign in with an account that can edit the Calendar.`
+            : 'Ensure the active Google account can edit the source Calendar. The server owner can check `/admin google-auth action:status` or connect an account with `/admin google-auth action:connect`.';
+        return `Google Calendar could not find or access this event. Verify the event link. ${advice}`;
+    }
+
 /**
  * Executes getWeatherForecast.
  * @returns {*|Promise<*>} Operation result.
@@ -789,7 +797,7 @@ async function executePost(interaction, config) {
             interaction.guildId
         );
         if (!sourceEvent) {
-            await interaction.editReply('Google Calendar could not return that event. Verify the URL and share its source calendar with the bot’s active Google identity (Calendar Reader access; Writer is needed for RSVP updates). Google can return 404 when that identity lacks access.');
+            await interaction.editReply(meetupCommandHelpers.calendarNotFoundMessage(interaction.guildId));
             return;
         }
         if (sourceEvent.status === 'cancelled') {
@@ -880,7 +888,7 @@ async function resolveEventMeetup(interaction, eventUrl, messageId) {
         interaction.guildId
     );
     if (!event) {
-        await interaction.editReply('Google Calendar could not return that event. Verify the URL and share its source calendar with the bot’s active Google identity. Google can return 404 when that identity lacks access.');
+        await interaction.editReply(meetupCommandHelpers.calendarNotFoundMessage(interaction.guildId));
         return undefined;
     }
     const meetup = findGuildMeetup(event, interaction.guildId, messageId);

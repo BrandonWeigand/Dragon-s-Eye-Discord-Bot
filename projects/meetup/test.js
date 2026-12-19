@@ -13,6 +13,7 @@ const googleMaps = require('../../utils/google/maps');
 const logger = require('../../utils/logger');
 const meetupCommand = require('./meetup.discord-command');
 const MeetupConfigStore = require('./MeetupConfigStore').MeetupConfigStore;
+const meetupConfig = require('./MeetupConfigStore');
 const sheetsStateMirror = require('../../utils/google/sheets');
 const MeetupStore = require('./MeetupStore');
 
@@ -37,6 +38,84 @@ test('Google Calendar parses event links with embedded calendar IDs', () => {
 
     assert.equal(parsed.eventId, 'event-id');
     assert.equal(parsed.calendarId, 'calendar@example.test');
+});
+
+test('Google Calendar parses a template link using its full source calendar ID', () => {
+    const eventId = '2mnev8rjsut4q7a48ee8q8pd2h';
+    const calendarId = 'c86d83cb849df9f64b3e8aa19f1a95444710bfed006645040c2a8f32be24865b@group.calendar.google.com';
+    const encoded = Buffer.from(`${eventId} ${calendarId.replace('@group.calendar.google.com', '@g')}`).toString('base64url');
+    const parsed = googleCalendar.parseEventReference(
+        `https://calendar.google.com/calendar/event?action=TEMPLATE&tmeid=${encoded}&tmsrc=${encodeURIComponent(calendarId)}`
+    );
+    assert.equal(parsed.eventId, eventId);
+    assert.equal(parsed.calendarId, calendarId);
+});
+
+test('inaccessible event guidance identifies the active service account', () => {
+    const originalGetAuthIdentity = googleCalendar.getAuthIdentity;
+    try {
+        googleCalendar.getAuthIdentity = () => ({
+            source: 'service_account',
+            email: 'bot@example.iam.gserviceaccount.com'
+        });
+        const message = meetupCommand.helpers.calendarNotFoundMessage('123');
+        assert.match(message, /bot@example\.iam\.gserviceaccount\.com/);
+        assert.match(message, /Make changes to events/);
+        assert.match(message, /\/admin google-auth action:connect/);
+
+        googleCalendar.getAuthIdentity = () => ({ source: 'guild_oauth', email: null });
+        assert.match(meetupCommand.helpers.calendarNotFoundMessage('123'), /\/admin google-auth action:status/);
+    } finally {
+        googleCalendar.getAuthIdentity = originalGetAuthIdentity;
+    }
+});
+
+test('/meetup post reports the service account when an event cannot be accessed', async () => {
+    const saved = {
+        access: meetupConfig.getAccessLevel,
+        config: meetupConfig.get,
+        configured: MeetupStore.isConfigured,
+        getEvent: googleCalendar.getEvent,
+        identity: googleCalendar.getAuthIdentity
+    };
+    const eventId = 'event-id';
+    const calendarId = 'source@group.calendar.google.com';
+    const eventUrl = `https://calendar.google.com/calendar/event?tmeid=${Buffer.from(`${eventId} source@g`).toString('base64url')}&tmsrc=${encodeURIComponent(calendarId)}`;
+    meetupConfig.getAccessLevel = () => 'admin';
+    meetupConfig.get = () => ({});
+    MeetupStore.isConfigured = () => true;
+    googleCalendar.getEvent = async (id, calendar, guild) => {
+        assert.deepEqual([id, calendar, guild], [eventId, calendarId, '123']);
+        return undefined;
+    };
+    googleCalendar.getAuthIdentity = () => ({ source: 'service_account', email: 'bot@example.iam.gserviceaccount.com' });
+    const interaction = {
+        guildId: '123',
+        user: { id: 'owner' },
+        guild: { ownerId: 'owner' },
+        channelId: 'channel',
+        inGuild: () => true,
+        options: {
+            getSubcommandGroup: () => null,
+            getSubcommand: () => 'post',
+            getString: () => eventUrl,
+            getChannel: () => ({ id: 'channel', isTextBased: () => true, send() {} })
+        },
+        async deferReply(payload) { this.deferredPayload = payload; },
+        async editReply(message) { this.response = message; }
+    };
+    try {
+        await meetupCommand.execute(interaction);
+        assert.ok(interaction.deferredPayload.flags);
+        assert.match(interaction.response, /bot@example\.iam\.gserviceaccount\.com/);
+        assert.match(interaction.response, /\/admin google-auth action:connect/);
+    } finally {
+        meetupConfig.getAccessLevel = saved.access;
+        meetupConfig.get = saved.config;
+        MeetupStore.isConfigured = saved.configured;
+        googleCalendar.getEvent = saved.getEvent;
+        googleCalendar.getAuthIdentity = saved.identity;
+    }
 });
 
 test('Google Calendar rejects URLs without event references', () => {

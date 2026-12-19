@@ -17,6 +17,7 @@ const {
 const adminService = require('./services/AdminService');
 const sheetsStateMirror = require('../../utils/google/sheets');
 const googleOAuth = require('../../utils/google/oauth');
+const googleCalendar = require('../../utils/google/calendar');
 
 const data = new SlashCommandBuilder()
     .setName('admin')
@@ -191,12 +192,24 @@ module.exports = {
             const action = interaction.options.getString('action', true);
             if (action === 'status') {
                 const status = googleOAuth.getStatus(interaction.guildId);
-                const statusText = {
+                let statusText = {
                     connected: 'This server has a saved Google OAuth connection.',
                     reconnect_required: 'The saved Google token is unreadable or incomplete. Choose **Connect Google** to reconnect.',
                     host_managed: 'A host-managed Google identity is configured. This is shared across servers, not a per-server Google account.',
                     not_connected: 'This server has no saved Google connection. Choose **Connect Google** to authorize it.'
                 }[status];
+                if (status === 'host_managed') {
+                    try {
+                        const identity = googleCalendar.getAuthIdentity(interaction.guildId);
+                        if (identity.source === 'service_account') {
+                            statusText = `The active Google identity is the host-managed service account \`${identity.email}\`. Share the source Calendar with this address (make changes to events) and share the server's Google Sheet as Editor. Alternatively, run \`/admin google-auth action:connect\` to use a Google account for this server.`;
+                        } else {
+                            statusText += ' Run `/admin google-auth action:connect` to use a Google account for this server instead.';
+                        }
+                    } catch (error) {
+                        statusText = 'The host-managed Google identity is configured but invalid. Check the host Google authentication settings, or run `/admin google-auth action:connect` to connect this server.';
+                    }
+                }
                 await interaction.reply({ content: statusText, flags: MessageFlags.Ephemeral });
                 return;
             }

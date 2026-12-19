@@ -12,6 +12,7 @@ const adminCommand = require('./admin.discord-command');
 const adminServiceModule = require('./services/AdminService');
 const sheetsStateMirror = require('../../utils/google/sheets');
 const googleOAuth = require('../../utils/google/oauth');
+const googleCalendar = require('../../utils/google/calendar');
 
 const existingCommandFiles = [
     './ping.discord-command',
@@ -139,6 +140,37 @@ test('/admin google-auth is limited to the server owner and returns a private co
         assert.match(nonOwnerInteraction.replies[0].content, /Only this server’s owner/);
     } finally {
         googleOAuth.createAuthorizationUrl = originalCreateAuthorizationUrl;
+    }
+});
+
+test('/admin google-auth status identifies the active service account privately', async () => {
+    const originalGetStatus = googleOAuth.getStatus;
+    const originalGetAuthIdentity = googleCalendar.getAuthIdentity;
+    googleOAuth.getStatus = () => 'host_managed';
+    googleCalendar.getAuthIdentity = () => ({
+        source: 'service_account',
+        email: 'bot@example.iam.gserviceaccount.com'
+    });
+    const interaction = {
+        guildId: '123',
+        guild: { ownerId: 'owner' },
+        user: { id: 'owner' },
+        options: {
+            getSubcommandGroup: () => null,
+            getSubcommand: () => 'google-auth',
+            getString: () => 'status'
+        },
+        inGuild: () => true,
+        async reply(payload) { this.response = payload; }
+    };
+    try {
+        await adminCommand.execute(interaction);
+        assert.match(interaction.response.content, /bot@example\.iam\.gserviceaccount\.com/);
+        assert.match(interaction.response.content, /\/admin google-auth action:connect/);
+        assert.ok(interaction.response.flags);
+    } finally {
+        googleOAuth.getStatus = originalGetStatus;
+        googleCalendar.getAuthIdentity = originalGetAuthIdentity;
     }
 });
 

@@ -79,6 +79,16 @@ existing sheet data is restored before local state is mirrored. No CLI is
 needed after deployment. Host-managed service-account/OIDC auth remains
 available as an alternative shared identity.
 
+Run `/admin google-auth action:status` to see which type of identity is active.
+If it reports a service account, share the source Calendar with the displayed
+service-account email using **Make changes to events**, and share the Sheet as
+Editor. Alternatively, the server owner can connect a Google account that
+already has access using `/admin google-auth action:connect`; a saved
+per-server connection takes priority over the shared host identity. If it is
+lost on redeploy, the bot falls back to the host identity and may need to be
+reconnected. Google authorization commands remain available if Sheets cannot
+be loaded.
+
 ## Google Calendar diagnostics
 
 If Calendar requests fail, check the host logs for `Google OAuth callback

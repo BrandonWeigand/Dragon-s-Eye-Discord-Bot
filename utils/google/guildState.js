@@ -53,7 +53,7 @@ function hydrateInteractionState(interaction) {
         if (!usesGuildState) return;
         if (interaction.isChatInputCommand?.() &&
             interaction.commandName === 'admin' &&
-            interaction.options.getSubcommand(false) === 'data-sync') {
+            ['data-sync', 'google-auth'].includes(interaction.options.getSubcommand(false))) {
             return;
         }
         if (!sheetsStateMirror.isConfigured(interaction.guildId)) return;
