@@ -79,6 +79,19 @@ existing sheet data is restored before local state is mirrored. No CLI is
 needed after deployment. Host-managed service-account/OIDC auth remains
 available as an alternative shared identity.
 
+## Google Calendar diagnostics
+
+If Calendar requests fail, check the host logs for `Google OAuth callback
+failed`, `Google OAuth access token request failed`, or `Google Calendar API
+request failed`. The structured fields identify the Discord server, failing
+stage, auth source, HTTP status, and Google's error/provider message. A
+`GOOGLE_OAUTH_INVALID_GRANT` error requires reconnecting with
+`/admin google-auth action:connect`. A Calendar `403` usually means the
+authorized account needs access to the source Calendar; a `404` can mean the
+event or Calendar is missing or inaccessible. Share the relevant error entry
+when reporting a problem, but never share OAuth codes, access/refresh tokens,
+authorization headers, or client secrets.
+
 Event URLs normally identify their own Calendar. The configured default
 Calendar ID is an optional fallback for supported event URLs that omit their
 calendar context. Guild configuration is persisted separately and does not

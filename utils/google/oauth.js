@@ -23,8 +23,9 @@ const googleScopes = [
 const authorizationTtlMs = 10 * 60 * 1000;
 
 class GoogleOAuth {
-    constructor({ env = process.env, clientFactory, saveTokens, afterAuthorized } = {}) {
+    constructor({ env = process.env, clientFactory, saveTokens, afterAuthorized, loggerInstance = logger } = {}) {
         this.env = env;
+        this.logger = loggerInstance;
         this.clientFactory = clientFactory || ((clientId, clientSecret, redirectUri) =>
             new OAuth2Client(clientId, clientSecret, redirectUri));
         this.saveTokens = saveTokens || this.persistTokens.bind(this);
@@ -125,11 +126,29 @@ class GoogleOAuth {
     }
 
     async handleCallback(requestUrl) {
-        const config = this.getConfiguration();
+        let config;
+        try {
+            config = this.getConfiguration();
+        } catch (error) {
+            this.logger.error('Google OAuth callback configuration is invalid', {
+                stage: 'callback_configuration',
+                errorCode: error.code,
+                error: error.message
+            });
+            return this.htmlResponse(
+                500,
+                'Google connection unavailable',
+                'The bot Google authorization settings are incomplete. Check the host logs and configuration.'
+            );
+        }
         let callbackUrl;
         try {
             callbackUrl = new URL(requestUrl, config.redirectUri);
-        } catch {
+        } catch (error) {
+            this.logger.warn('Google OAuth callback URL could not be parsed', {
+                stage: 'callback_url',
+                error: error.message
+            });
             return this.htmlResponse(400, 'Invalid Google authorization response', 'The callback URL was invalid. Start again from Discord.');
         }
         if (callbackUrl.pathname !== config.parsedRedirectUri.pathname) {
@@ -139,14 +158,27 @@ class GoogleOAuth {
         const state = callbackUrl.searchParams.get('state');
         const pending = state ? this.verifyState(state, config.clientSecret) : null;
         if (!pending) {
+            this.logger.warn('Google OAuth callback state is invalid or expired', {
+                stage: 'callback_state_validation'
+            });
             return this.htmlResponse(400, 'Authorization expired', 'This sign-in link expired or was already used. Start again from Discord.');
         }
         if (callbackUrl.searchParams.has('error')) {
+            this.logger.warn('Google OAuth authorization was denied', {
+                guildId: pending.guildId,
+                stage: 'provider_authorization',
+                googleError: callbackUrl.searchParams.get('error'),
+                googleErrorDescription: callbackUrl.searchParams.get('error_description')
+            });
             return this.htmlResponse(400, 'Authorization cancelled', 'Google authorization was cancelled or denied. You can start again from Discord.');
         }
 
         const code = callbackUrl.searchParams.get('code');
         if (!code) {
+            this.logger.error('Google OAuth callback did not include an authorization code', {
+                guildId: pending.guildId,
+                stage: 'callback_code'
+            });
             return this.htmlResponse(400, 'Authorization failed', 'Google did not return an authorization code. Start again from Discord.');
         }
 
@@ -154,6 +186,12 @@ class GoogleOAuth {
             const client = this.clientFactory(config.clientId, config.clientSecret, config.redirectUri);
             const { tokens } = await client.getToken(code);
             if (!tokens?.refresh_token) {
+                this.logger.error('Google OAuth token exchange returned no refresh token', {
+                    guildId: pending.guildId,
+                    stage: 'token_exchange',
+                    hasAccessToken: Boolean(tokens?.access_token),
+                    hasExpiryDate: Boolean(tokens?.expiry_date)
+                });
                 return this.htmlResponse(
                     400,
                     'Google did not provide ongoing access',
@@ -162,13 +200,17 @@ class GoogleOAuth {
             }
             await this.saveTokens(pending.guildId, tokens);
             require('./calendar').clearGuildAuthClient(pending.guildId);
-            logger.info('Google OAuth connected for Discord server', { guildId: pending.guildId });
+            this.logger.info('Google OAuth connected for Discord server', {
+                guildId: pending.guildId,
+                stage: 'token_persisted'
+            });
             let hydrationNote = '';
             try {
                 await this.afterAuthorized(pending.guildId);
             } catch (error) {
-                logger.warn('Google OAuth connected but Sheets hydration failed', {
+                this.logger.warn('Google OAuth connected but Sheets hydration failed', {
                     guildId: pending.guildId,
+                    stage: 'sheets_hydration',
                     error: error.message
                 });
                 hydrationNote = ' Google authorization succeeded, but Sheets could not be synchronized yet. In Discord, run /admin data-sync direction:pull after confirming the Sheet is configured and shared with this account.';
@@ -179,8 +221,14 @@ class GoogleOAuth {
                 `Google access is now connected for this Discord server. You can close this page and return to Discord.${hydrationNote}`
             );
         } catch (error) {
-            logger.error('Google OAuth callback failed', {
+            this.logger.error('Google OAuth callback failed', {
                 guildId: pending.guildId,
+                stage: 'token_exchange_or_persistence',
+                errorCode: error.code,
+                httpStatus: error.response?.status || error.status,
+                googleError: error.response?.data?.error,
+                googleErrorDescription: error.response?.data?.error_description,
+                providerMessage: error.providerMessage,
                 error: error.message
             });
             return this.htmlResponse(

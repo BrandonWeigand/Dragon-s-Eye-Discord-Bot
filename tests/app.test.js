@@ -296,6 +296,52 @@ test('Google OAuth setup creates a signed per-server browser flow that survives 
     assert.equal(invalid.statusCode, 400);
 });
 
+test('Google OAuth token-exchange failures log a safe stage and provider diagnostics', async () => {
+    const logEntries = [];
+    const redirectUri = 'https://bot.example.test/google/oauth/callback';
+    const env = {
+        GOOGLE_OAUTH_CLIENT_ID: 'web-client-id',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'web-client-secret',
+        GOOGLE_OAUTH_REDIRECT_URI: redirectUri
+    };
+    const oauth = new GoogleOAuth({
+        env,
+        clientFactory: () => ({
+            generateAuthUrl: ({ state }) => `https://accounts.google.com/auth?state=${state}`,
+            async getToken() {
+                const error = new Error('Google rejected the token exchange');
+                error.response = {
+                    status: 400,
+                    data: {
+                        error: 'invalid_grant',
+                        error_description: 'Authorization code expired'
+                    }
+                };
+                throw error;
+            }
+        }),
+        loggerInstance: {
+            debug() {},
+            info() {},
+            warn(message, details) { logEntries.push({ level: 'warn', message, details }); },
+            error(message, details) { logEntries.push({ level: 'error', message, details }); }
+        },
+        afterAuthorized: async () => {}
+    });
+
+    const authorizationUrl = new URL(oauth.createAuthorizationUrl('123', '456'));
+    const result = await oauth.handleCallback(
+        `${redirectUri}?code=one-time-code&state=${encodeURIComponent(authorizationUrl.searchParams.get('state'))}`
+    );
+
+    assert.equal(result.statusCode, 500);
+    assert.equal(logEntries[0].details.guildId, '123');
+    assert.equal(logEntries[0].details.stage, 'token_exchange_or_persistence');
+    assert.equal(logEntries[0].details.httpStatus, 400);
+    assert.equal(logEntries[0].details.googleError, 'invalid_grant');
+    assert.doesNotMatch(JSON.stringify(logEntries), /one-time-code|web-client-secret/);
+});
+
 test('Google OAuth token paths are isolated by Discord server', () => {
     const tokenDirectory = path.join(os.tmpdir(), 'google-guild-token-paths');
     assert.equal(
@@ -410,6 +456,46 @@ test('Google invalid_grant errors explain how to restore hosted authorization', 
         error => error.code === 'GOOGLE_OAUTH_INVALID_GRANT' &&
             /admin google-auth/.test(error.message)
     );
+});
+
+test('Google Calendar API failures log guild, auth source, HTTP status, and provider message', async () => {
+    const logEntries = [];
+    const calendar = new GoogleCalendar({
+        RENDER: 'true',
+        GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+            type: 'service_account',
+            client_email: 'bot@example.iam.gserviceaccount.com',
+            private_key: 'test-private-key'
+        })
+    }, {
+        apiClient: {
+            async request() {
+                const error = new Error('REST request failed with status 403 Forbidden');
+                error.status = 403;
+                error.providerMessage = 'The caller does not have permission';
+                throw error;
+            }
+        },
+        loggerInstance: {
+            debug() {},
+            info() {},
+            warn() {},
+            error(message, details) { logEntries.push({ message, details }); }
+        }
+    });
+    calendar.authClient = { async getAccessToken() { return 'test-access-token'; } };
+
+    await assert.rejects(
+        calendar.request('/calendars/primary/events', {}, '123'),
+        /status 403/
+    );
+
+    const apiFailure = logEntries.find(entry => entry.details.stage === 'calendar_api_request');
+    assert.equal(apiFailure.details.guildId, '123');
+    assert.equal(apiFailure.details.authSource, 'service_account');
+    assert.equal(apiFailure.details.httpStatus, 403);
+    assert.equal(apiFailure.details.providerMessage, 'The caller does not have permission');
+    assert.doesNotMatch(JSON.stringify(logEntries), /test-access-token|test-private-key/);
 });
 
 test('Google ADC missing tokens fail with an explicit authorization error', async () => {
